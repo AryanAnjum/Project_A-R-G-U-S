@@ -1806,9 +1806,12 @@ EMPTY_PART = re.compile(r"^\s*(nothing|none|empty|clear|open|no ?thing|n/?a|-)?\
 def _tidy(part):
     """First clause of a part, without the model's loops ("no, toot hail, clear, no, ...")."""
     part = re.split(r"[.\n]", (part or "").strip())[0].strip(" ,;:-")
+    part = re.split(r"\s+(?:with|featuring|such as|which|that|where|including)\s+", part)[0]
+    if re.fullmatch(r"[\d\s.,;:-]*", part):
+        return ""  # "Left: 0": not a description
     words = part.split()
-    if len(words) > 14:
-        words = words[:14]
+    if len(words) > 8:
+        words = words[:8]
     counts = {}
     for w in words:
         counts[w.lower()] = counts.get(w.lower(), 0) + 1
@@ -1915,6 +1918,34 @@ def listener_talking(origin, requester=None):
     return tts_playing.is_set()
 
 
+GUIDE_WARN_GAP_S = env_float("ARGUS_GUIDE_WARN_GAP", 5.0)  # warnings at least this far apart
+SPEECH_START_S = 3.0  # a guidance sentence takes up to this long to be made into speech and start playing
+
+
+def guide_speech_slot(priority, now, text, calm_after_warning=8.0):
+    """One guidance sentence at a time, so they don't cut each other off. Call with guide_lock held.
+    priority: 3 "Stop." (about one step) or a vehicle coming, 2 other warnings, 1 calm descriptions and
+    finding updates. A sentence may cut off one of lower priority, never one of the same or higher;
+    warnings come at least GUIDE_WARN_GAP_S apart (unless more urgent), and calm talk waits a while after
+    a warning. Returns True (and books the slot) when it may be said now."""
+    talking = listener_talking(guide["origin"], guide["requester"])
+    busy = now < guide.get("said_until", 0.0) and (talking or now - guide.get("said_at", 0.0) < SPEECH_START_S)
+    if busy and priority <= guide.get("said_pri", 0):
+        return False
+    since_warning = now - guide.get("warn_at", 0.0)
+    if priority >= 2:
+        if since_warning < GUIDE_WARN_GAP_S and priority <= guide.get("warn_pri", 0):
+            return False
+    elif since_warning < calm_after_warning:
+        return False
+    # Bangla speech runs at about 14 letters a second; allow for making the sound too
+    guide["said_at"], guide["said_pri"] = now, priority
+    guide["said_until"] = now + SPEECH_START_S + 0.075 * len(text)
+    if priority >= 2:
+        guide["warn_at"], guide["warn_pri"] = now, priority
+    return True
+
+
 def finish_guide_update(req, raw, rate):
     """Speak a guidance update: warnings at once (with the reason), the same calm description at most every
     GUIDE_REPEAT_S. The server decides when to say stop, so the model can't just repeat 'Stop'."""
@@ -1931,13 +1962,13 @@ def finish_guide_update(req, raw, rate):
         guide["last_done"] = now
         if not guide["on"] or guide["target"] or not answer:
             return
-        if now - guide.get("detector_at", 0.0) < 4.0:
-            return  # the detector just warned about what is ahead; don't talk over it
         if not urgent and listener_talking(req.origin, req.requester):
             return  # still answering the user's question (or the last update): a calm update can wait
         similar = SequenceMatcher(None, clean, guide["last_text"]).ratio() > (0.95 if urgent else 0.6)
-        hold = 5.0 if urgent else GUIDE_REPEAT_S  # repeat the same warning at most every 5 s
+        hold = 12.0 if urgent else GUIDE_REPEAT_S  # the model's same warning at most every 12 s
         if similar and now - guide["clear_said"] < hold:
+            return
+        if not guide_speech_slot(2 if urgent else 1, now, answer):
             return
         guide["last_text"] = clean
         guide["clear_said"] = now  # time of the last spoken update
@@ -1981,16 +2012,20 @@ def guide_camera():
 
 
 def obstacle_warning(text, kind):
-    """The detector saw something close in the path (or a vehicle coming): say it at once."""
+    """The detector saw something close in the path (or a vehicle coming): say it at once, unless ARGUS is
+    still saying an equally urgent warning. Returns False when it wasn't said (the detector tries again)."""
     with guide_lock:
         if not guide["on"]:
-            return
+            return True
+        if not guide_speech_slot(3 if kind in ("stop", "vehicle") else 2, time.time(), text):
+            return False
         origin, requester = guide["origin"], guide["requester"]
         guide["last_text"] = normalize_command_text(text)
         guide["clear_said"] = guide["detector_at"] = time.time()
     print(f"[OBSTACLES] {text}")
     req = PromptRequest(text, origin, requester, "assistive", stream_audio=False, guide=True)
     announce_guidance(req, text, True, ASSIST_TTS_RATE)
+    return True
 
 
 def on_obstacle_state(state):
@@ -2270,6 +2305,8 @@ def find_step(req, frame, target):
     clean = normalize_command_text(answer)
     with guide_lock:
         if SequenceMatcher(None, clean, guide["last_text"]).ratio() > 0.85 and now - guide["clear_said"] < 6:
+            return
+        if not guide_speech_slot(1, now, answer, calm_after_warning=4.0):
             return
         guide["last_text"] = clean
         guide["clear_said"] = now
@@ -2761,7 +2798,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-11-28 home-test fixes build"
+ARGUS_BUILD = "2026-11-29 calm guide build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "

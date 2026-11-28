@@ -71,6 +71,7 @@ CORRIDOR = (0.3, 0.7)  # the middle of the picture: where the user is about to w
 NEAR_BOTTOM = 0.9      # the box reaches the bottom tenth of the picture: within about two to three steps
 VERY_NEAR = 0.55       # it also fills more than this share of the picture's height or width: about one step
 REPEAT_S = 6.0         # the same warning again at most this often; while it stays, 12 s, then every 18 s
+WARN_CONF = float(os.getenv("ARGUS_OBSTACLE_WARN_CONF", "0.5"))  # surer than this to warn about it
 FORGET_S = 4.0         # not seen close for this long: the next time it shows up is a new warning
 
 # Words the vision-language model uses -> detector classes that show them. The detector double-checks
@@ -156,6 +157,7 @@ class Assessor:
         self.seen_at = {}                    # name -> when it was last close and in the path
         self.side = {}                       # name -> "left" / "right" said last time
         self.finding = False                 # looking for something: the user turns on the spot
+        self._undo = None
 
     def reset(self):
         self.recent.clear()
@@ -170,14 +172,33 @@ class Assessor:
         when, before, count = self.last.get(name, (0.0, 0, 0))
         gap = REPEAT_S * min(max(count, 1), 3) if backoff else REPEAT_S
         if level > before or now - when >= gap:
+            self._undo = (name, self.last.get(name), self.side.get(name))
             self.last[name] = (now, level, count + 1)
             return False
         return True
 
+    def undo(self):
+        """The last warning could not be spoken (ARGUS was still saying something): forget it was said,
+        so it is said as soon as there is room."""
+        if not self._undo:
+            return
+        name, last, side = self._undo
+        self._undo = None
+        if last is None:
+            self.last.pop(name, None)
+        else:
+            self.last[name] = last
+        if side is None:
+            self.side.pop(name, None)
+        else:
+            self.side[name] = side
+
     def assess(self, dets, now=None):
-        """Returns (text, kind) for a warning to speak now, or None. kind is "obstacle" or "vehicle"."""
+        """Returns (text, kind) for a warning to speak now, or None. kind is "vehicle", "stop" (about one
+        step away) or "obstacle"."""
         now = time.time() if now is None else now
-        dets = [d for d in dets if d.name in OBSTACLES]
+        self._undo = None
+        dets = [d for d in dets if d.name in OBSTACLES and d.conf >= WARN_CONF]
 
         # A vehicle near the middle whose box grew by a third within about a second and a half
         for d in dets:
@@ -209,8 +230,10 @@ class Assessor:
         name = OBSTACLES[target.name]
         seen = sum(1 for s in self.recent if name in s)
         level = nearness(target)
-        if seen < 2 and level < 2:
-            return None  # seen once only, and not right in front: wait for the next picture
+        if seen < 2:
+            return None  # seen once only: wait for the next picture (one stray box says nothing)
+        if level < 2 and (seen < 3 or not CORRIDOR[0] <= target.cx <= CORRIDOR[1]):
+            return None  # two or three steps away: only when it is straight ahead in three pictures running
         if self.finding and level < 2:
             return None  # turning on the spot to find something: only "Stop." when about one step away
         if self._repeat(name, level, now):
@@ -218,7 +241,7 @@ class Assessor:
         how = way_around(target, dets, self.side.get(name))
         self.side[name] = "left" if "left" in how else "right" if "right" in how else None
         lead = "Stop." if level == 2 else "Careful!"
-        return f"{lead} There is {_a(name)} ahead of you. {how}", "obstacle"
+        return f"{lead} There is {_a(name)} ahead of you. {how}", "stop" if level == 2 else "obstacle"
 
 
 def clock_words(cx):
@@ -425,6 +448,7 @@ class ObstacleWatcher:
                 continue
             if found and self.watching:
                 try:
-                    self.on_warning(*found)
+                    if self.on_warning(*found) is False:
+                        self.assessor.undo()  # ARGUS was still talking: say it when there is room
                 except Exception as exc:
                     print(f"[OBSTACLES] Warning could not be spoken: {exc}")
