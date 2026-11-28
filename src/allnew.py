@@ -1794,7 +1794,7 @@ HAZARD_WORDS = re.compile(
     r"\b(cars?|bus(?:es)?|trucks?|lorry|lorries|vans?|rickshaws?|cngs?|auto rickshaws?|motorbikes?|motorcycles?|"
     r"bikes?|bicycles?|scooters?|vehicles?|jeeps?|dogs?|cats?|cows?|goats?|animals?|horses?|tables?|chairs?|"
     r"benches?|stools?|shel(?:f|ves)|poles?|posts?|pillars?|columns?|trees?|tree trunk|walls?|stairs?|staircase|"
-    r"steps?|kerb|curb|holes?|drains?|pothole|doors?|barriers?|fences?|bollards?|boxes?|bins?|dustbins?|"
+    r"steps?|kerb|curb|holes?|drains?|pothole|barriers?|fences?|bollards?|boxes?|bins?|dustbins?|"
     r"railings?|construction|ladder|bags?)\b", re.IGNORECASE)
 VEHICLE_WORDS = re.compile(r"\b(cars?|bus(?:es)?|trucks?|lorry|vans?|rickshaws?|cngs?|motorbikes?|motorcycles?|"
                            r"bikes?|bicycles?|scooters?|vehicles?|jeeps?)\b", re.IGNORECASE)
@@ -1846,13 +1846,20 @@ def parse_guidance(raw):
     return fields if fields.get("AHEAD") or fields.get("LEFT") or fields.get("RIGHT") else None
 
 
-def compose_guidance(fields):
+def compose_guidance(fields, confirm=None):
     """Turn the model's left / ahead / right into what to say. Returns (text, urgent).
 
     The server, not the model, decides when to warn: only for hazard words straight ahead, never people,
-    and every warning says what it is and which way to go around it."""
+    and every warning says what it is and which way to go around it. A door is not a hazard (it is where
+    people walk through). `confirm(word)` is the obstacle detector's check: False means it sees no such
+    thing in the path, so the model imagined it and there is no warning."""
     left, ahead, right = (fields.get(k, "") for k in ("LEFT", "AHEAD", "RIGHT"))
     h_left, h_ahead, h_right = hazards_in(left), hazards_in(ahead), hazards_in(right)
+    if confirm is not None:
+        unconfirmed = [h for h in h_ahead if confirm(h) is False]
+        if unconfirmed:
+            print(f"[GUIDE] The detector doesn't see {', '.join(unconfirmed)} ahead: no warning for it.")
+        h_ahead = [h for h in h_ahead if h not in unconfirmed]
     road_left = bool(re.search(r"\b(road|street|traffic|lane)\b", left, re.IGNORECASE))
     road_right = bool(re.search(r"\b(road|street|traffic|lane)\b", right, re.IGNORECASE))
 
@@ -1914,7 +1921,7 @@ def finish_guide_update(req, raw, rate):
     print("[GUIDE RAW] " + " | ".join(l.strip() for l in (raw or "").splitlines() if l.strip()))
     fields = parse_guidance(raw)
     if fields is not None:
-        answer, urgent = compose_guidance(fields)
+        answer, urgent = compose_guidance(fields, obstacle_watcher.confirms)
     else:  # the model didn't answer in the pattern: say nothing rather than speak garbage
         answer, urgent = "", False
     now = time.time()
@@ -2031,10 +2038,26 @@ def parse_find_target(text):
 
 
 FIND_PROMPT = ("This photo is from a camera on the chest of a blind person who is looking for the {target}. "
-               "Look carefully for the {target}. Answer in exactly this pattern:\n"
+               "{hint}Look carefully for the {target}. Answer in exactly this pattern:\n"
                "Seen: yes or no\nWhere: left, slightly left, ahead, slightly right or right\n"
                "Height: floor, knee, waist, chest, head or above head\nSteps: how many steps away\n"
                "Next to: what it is on or next to")
+# What a thing can look like in a Bangladeshi home, so a small model doesn't miss it.
+FIND_HINTS = [
+    ("switch", "A switch board is a small white or cream panel on the wall with a row of switches. "),
+    ("door", "A door can be open or closed, or just a doorway; it is often covered by a hanging curtain. "
+             "A tall curtain from the floor up to above head height is usually a door. "),
+    ("window", "A window can have curtains, metal grills or bars, and shows light from outside. "),
+    ("fan", "A ceiling fan hangs from the middle of the ceiling and has three long blades. "),
+    ("glass", "A glass of water is a small clear or steel glass, usually on a table. "),
+]
+
+
+def find_prompt(target):
+    hint = next((h for word, h in FIND_HINTS if re.search(rf"\b{word}", target)), "")
+    return FIND_PROMPT.replace("{hint}", hint).replace("{target}", target)
+
+
 FIND_FIELD = re.compile(r"^\s*[-*]?\s*(SEEN|WHERE|HEIGHT|STEPS|DISTANCE|NEXT TO)\s*[:=-]\s*(.*)$",
                         re.IGNORECASE | re.MULTILINE)
 _WHERE_WORDS = [("slightly left", "a little to your left"), ("slightly right", "a little to your right"),
@@ -2124,6 +2147,7 @@ def start_find(origin, requester, target):
                      seen=False, resume_guide=resume, last_done=now, in_flight=False, last_text="",
                      clear_said=0.0)
     obstacle_watcher.start()
+    obstacle_watcher.set_finding(True)
     log_event("GUIDE", f"Looking for the {target}.")
     _guide_status(True, origin, requester, target)
 
@@ -2135,6 +2159,7 @@ def end_find(message=None, rate=None):
             return
         origin, requester, resume = guide["origin"], guide["requester"], guide["resume_guide"]
         guide.update(target="", resume_guide=False, last_done=time.time(), in_flight=False)
+    obstacle_watcher.set_finding(False)
     if resume:
         _guide_status(True, origin, requester)
         log_event("GUIDE", "Finding done; walking guidance carries on.")
@@ -2164,7 +2189,7 @@ def locate_target(req, frame, target):
     pil_image.thumbnail((MAX_IMAGE_PX, MAX_IMAGE_PX), Image.LANCZOS)
     messages = [{"role": "user", "content": [
         {"type": "image", "image": pil_image},
-        {"type": "text", "text": FIND_PROMPT.replace("{target}", target)}]}]
+        {"type": "text", "text": find_prompt(target)}]}]
     with vlm_lock:
         text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         image_inputs, video_inputs = process_vision_info(messages)
@@ -2736,7 +2761,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-11-28 blind home-test build"
+ARGUS_BUILD = "2026-11-28 home-test fixes build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
@@ -2847,10 +2872,57 @@ def hello_payload(client):
         "max_image_px": MAX_IMAGE_PX,
         "ocr_max_px": OCR_MAX_PX,
         "build": ARGUS_BUILD,
-        "features": ["camera_source", "phone_screen", "language", "find", "audio_state", "obstacles"],
+        "features": ["camera_source", "phone_screen", "language", "find", "audio_state", "obstacles",
+                     "speech_audio"],
         "camera": camera_state(client),
         "language": language_state(client),
     }
+
+
+phone_stt = sr.Recognizer()
+phone_stt.operation_timeout = 6
+phone_stt_tasks = set()
+
+
+def recognize_phone_speech(pcm, rate, english, language):
+    """Speech recorded on a phone that can't recognize Bangla itself (iPhones have no Bangla recognizer)
+    -> text, with Google's online recognizer. The phone's own English guess is used when Google heard
+    nothing or can't be reached, and its "Hey Argus" is kept when Google left the wake word out."""
+    english = (english or "").strip()
+    text = ""
+    if len(pcm) >= int(rate * 2 * 0.3):
+        start = time.time()
+        try:
+            text = phone_stt.recognize_google(sr.AudioData(pcm, rate, 2), language=language).strip()
+            print(f"[VOICE] Phone Bangla recognition {int((time.time() - start) * 1000)} ms: {text!r} "
+                  f"(phone heard {english!r})")
+        except sr.UnknownValueError:
+            print(f"[VOICE] Phone Bangla recognition heard nothing clear (phone heard {english!r})")
+        except Exception as exc:
+            print(f"[VOICE] Phone Bangla recognition failed ({type(exc).__name__}: {exc}); it needs internet")
+    if not text:
+        return english
+    if argus_language.find_wake(english)[0] and not argus_language.bangla_wake(text)[0]:
+        text = "Hey Argus " + text
+    return text
+
+
+async def answer_phone_speech(ws, data):
+    try:
+        pcm = base64.b64decode(data.get("audio") or "")
+    except Exception:
+        pcm = b""
+    try:
+        rate = int(data.get("rate") or 16000)
+    except (TypeError, ValueError):
+        rate = 16000
+    pcm = pcm[:rate * 2 * 20]  # 20 s at most
+    text = await asyncio.to_thread(recognize_phone_speech, pcm, rate, str(data.get("text") or ""),
+                                   str(data.get("language") or BANGLA_STT))
+    try:
+        await ws.send_text(json.dumps({"event": "speech_text", "id": data.get("id"), "text": text}))
+    except Exception:
+        pass  # the phone went away
 
 
 async def handle_message(client, data):
@@ -2955,6 +3027,12 @@ async def handle_message(client, data):
         frame = decode_image(data.get("image_data", ""))
         if frame is not None:
             store_camera_frame("phone_screen", frame)
+
+    elif event == "speech_audio":
+        # A phrase the phone heard but can't recognize in Bangla: recognize it here and send the text back.
+        task = asyncio.create_task(answer_phone_speech(ws, data))
+        phone_stt_tasks.add(task)
+        task.add_done_callback(phone_stt_tasks.discard)
 
     elif event == "audio_state":
         # The phone is playing ARGUS's voice (or stopped): calm guidance updates wait until it is done.

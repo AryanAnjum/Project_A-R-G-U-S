@@ -70,7 +70,17 @@ FINDABLE = {
 CORRIDOR = (0.3, 0.7)  # the middle of the picture: where the user is about to walk
 NEAR_BOTTOM = 0.9      # the box reaches the bottom tenth of the picture: within about two to three steps
 VERY_NEAR = 0.55       # it also fills more than this share of the picture's height or width: about one step
-REPEAT_S = 6.0         # the same warning again at most this often
+REPEAT_S = 6.0         # the same warning again at most this often; while it stays, 12 s, then every 18 s
+FORGET_S = 4.0         # not seen close for this long: the next time it shows up is a new warning
+
+# Words the vision-language model uses -> detector classes that show them. The detector double-checks
+# these before the model's "Careful! There is a chair ahead" is spoken (the model sometimes imagines one).
+WORD_CLASSES = {
+    "chair": ["chair"], "stool": ["chair"], "table": ["dining table"], "bench": ["bench"], "bed": ["bed"],
+    "sofa": ["couch"], "couch": ["couch"], "car": ["car"], "bus": ["bus"], "truck": ["truck"],
+    "lorry": ["truck"], "motorbike": ["motorcycle"], "motorcycle": ["motorcycle"], "bike": ["bicycle", "motorcycle"],
+    "bicycle": ["bicycle"], "dog": ["dog"], "cat": ["cat"], "cow": ["cow"], "horse": ["horse"],
+}
 
 
 @dataclass
@@ -112,10 +122,16 @@ def _side_blocked(dets, lo, hi, skip):
                for o in dets)
 
 
-def way_around(target, dets):
-    """Which way to step around `target`: the side away from it, if that side is free."""
+def way_around(target, dets, keep=None):
+    """Which way to step around `target`: the side away from it, if that side is free. `keep` ("left" or
+    "right") is the side said last time for the same thing: it stays while still free, so the advice
+    doesn't flip between left and right when the thing sits in the middle."""
     left_free = not _side_blocked(dets, 0.0, 0.35, target)
     right_free = not _side_blocked(dets, 0.65, 1.0, target)
+    if keep == "left" and left_free:
+        return "Move a little to your left to go around it."
+    if keep == "right" and right_free:
+        return "Move a little to your right to go around it."
     prefer_left = target.cx >= 0.5  # it sits more to the right: pass on the left
     if prefer_left and left_free or (not prefer_left and not right_free and left_free):
         return "Move a little to your left to go around it."
@@ -136,17 +152,25 @@ class Assessor:
     def __init__(self):
         self.recent = deque(maxlen=3)        # per picture: the set of names close and in the path
         self.vehicles = deque(maxlen=12)     # (time, name, area) of vehicles near the middle
-        self.last = {}                       # name -> (time, level) of its last warning
+        self.last = {}                       # name -> (time, level, how many times) of its warnings
+        self.seen_at = {}                    # name -> when it was last close and in the path
+        self.side = {}                       # name -> "left" / "right" said last time
+        self.finding = False                 # looking for something: the user turns on the spot
 
     def reset(self):
         self.recent.clear()
         self.vehicles.clear()
         self.last.clear()
+        self.seen_at.clear()
+        self.side.clear()
 
-    def _repeat(self, name, level, now):
-        when, before = self.last.get(name, (0.0, 0))
-        if level > before or now - when >= REPEAT_S:
-            self.last[name] = (now, level)
+    def _repeat(self, name, level, now, backoff=True):
+        """True when this warning was said too recently. While the same thing stays close, the warnings
+        come further apart (6, 12, then every 18 s); coming closer ("Stop.") is always said at once."""
+        when, before, count = self.last.get(name, (0.0, 0, 0))
+        gap = REPEAT_S * min(max(count, 1), 3) if backoff else REPEAT_S
+        if level > before or now - when >= gap:
+            self.last[name] = (now, level, count + 1)
             return False
         return True
 
@@ -166,12 +190,18 @@ class Assessor:
             areas = [(t, a) for t, n, a in self.vehicles if n == name]
             if len(areas) >= 3 and areas[-1][1] >= 0.02 and areas[-1][1] >= 1.33 * min(a for _, a in areas[:-1]) \
                     and areas[-1][0] - areas[0][0] >= 0.4:
-                if not self._repeat(name + " coming", 1, now):
+                if not self._repeat(name + " coming", 1, now, backoff=False):
                     w = _a(name)
                     return f"Careful! {w[0].upper() + w[1:]} is coming toward you. Stand still until it passes.", "vehicle"
 
         close = [d for d in dets if in_path(d) and nearness(d)]
         self.recent.append({OBSTACLES[d.name] for d in close})
+        for d in close:
+            self.seen_at[OBSTACLES[d.name]] = now
+        for gone in [n for n, t in self.seen_at.items() if now - t > FORGET_S]:
+            del self.seen_at[gone]
+            self.last.pop(gone, None)
+            self.side.pop(gone, None)
         if not close:
             return None
         # the closest one: the biggest box among the nearest level
@@ -181,9 +211,12 @@ class Assessor:
         level = nearness(target)
         if seen < 2 and level < 2:
             return None  # seen once only, and not right in front: wait for the next picture
+        if self.finding and level < 2:
+            return None  # turning on the spot to find something: only "Stop." when about one step away
         if self._repeat(name, level, now):
             return None
-        how = way_around(target, dets)
+        how = way_around(target, dets, self.side.get(name))
+        self.side[name] = "left" if "left" in how else "right" if "right" in how else None
         lead = "Stop." if level == 2 else "Careful!"
         return f"{lead} There is {_a(name)} ahead of you. {how}", "obstacle"
 
@@ -259,6 +292,8 @@ class ObstacleWatcher:
         self.assessor = Assessor()
         self._frame = None
         self._last_run = 0.0
+        self.last_dets = []               # the newest picture's detections, for confirms()
+        self.last_at = 0.0
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._model_lock = threading.Lock()
@@ -331,6 +366,23 @@ class ObstacleWatcher:
         thing = thing[4:] if thing.startswith("the ") else thing
         return describe_location(thing, best), best
 
+    def confirms(self, word, max_age=2.0):
+        """Does the detector see `word` ("chair", "cars") in the walking path right now? None when it
+        can't tell: not loaded, no recent picture, or not a kind of thing it knows (wall, pole, stairs)."""
+        w = word.lower().strip()
+        if w not in WORD_CLASSES and w.endswith("es") and w[:-2] in WORD_CLASSES:
+            w = w[:-2]
+        elif w not in WORD_CLASSES and w.endswith("s") and w[:-1] in WORD_CLASSES:
+            w = w[:-1]
+        classes = WORD_CLASSES.get(w)
+        if not classes or self.model is None or not self.watching or time.time() - self.last_at > max_age:
+            return None
+        return any(d.name in classes and in_path(d) and d.y2 >= 0.5 for d in self.last_dets)
+
+    def set_finding(self, on):
+        """While looking for something, only warn about what is about one step away."""
+        self.assessor.finding = bool(on)
+
     # -- watching ------------------------------------------------------------
     def start(self):
         self.load()
@@ -340,6 +392,7 @@ class ObstacleWatcher:
 
     def stop(self):
         self.watching = False
+        self.assessor.finding = False
         with self._lock:
             self._frame = None
 
@@ -364,7 +417,9 @@ class ObstacleWatcher:
                 continue
             self._last_run = time.time()
             try:
-                found = self.assessor.assess(self.detect(frame))
+                dets = self.detect(frame)
+                self.last_dets, self.last_at = dets, time.time()
+                found = self.assessor.assess(dets)
             except Exception as exc:
                 print(f"[OBSTACLES] Detection failed: {type(exc).__name__}: {exc}")
                 continue
