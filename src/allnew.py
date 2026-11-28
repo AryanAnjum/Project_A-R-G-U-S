@@ -59,6 +59,7 @@ from transformers import (AutoProcessor, Qwen2VLForConditionalGeneration, Stoppi
 import argus_cameras
 import argus_connect
 import argus_language
+import argus_obstacles
 import argus_tts
 
 try:
@@ -130,7 +131,7 @@ MAX_PHRASE_S = env_float("ARGUS_MAX_PHRASE", 30.0)
 ECHO_GUARD_S = env_float("ARGUS_ECHO_GUARD", 0.0)
 # While ARGUS talks: "all" = any new question interrupts it, "stop" = only stop / goodbye commands.
 BARGE_IN = os.getenv("ARGUS_BARGE_IN", "all").lower()
-# Assistive mode in Bengali also understands spoken Bangla on the PC microphone, with Google's online speech
+# With Bangla chosen, the PC microphone also understands spoken Bangla, with Google's online speech
 # recognition (the same service the phones use). "off" keeps the PC microphone English-only.
 BANGLA_STT = os.getenv("ARGUS_BANGLA_STT", "bn-BD")
 
@@ -145,7 +146,18 @@ LATENCY_LOG = os.getenv("ARGUS_LATENCY_LOG", os.path.join(DATA_ROOT, "logs", "la
 MODES = ("screen", "live", "assistive", "slt")
 MODE_ALIASES = {"assist": "assistive", "sign": "slt", "lecture": "slt"}
 
-pygame.mixer.init()
+try:
+    pygame.mixer.init()
+except pygame.error as exc:
+    # No sound device (a Linux server, an SSH session, a PC without speakers). Phones still get their
+    # spoken replies; only the PC's own speakers stay silent.
+    print(f"[WARNING] No audio output on this PC ({exc}); PC replies will not be played aloud.")
+    os.environ["SDL_AUDIODRIVER"] = "dummy"
+    try:
+        pygame.mixer.quit()
+        pygame.mixer.init()
+    except pygame.error:
+        pass
 
 # Older transformers + newer peft ask for this attribute on every module; answer
 # with "no tied weights" instead of crashing. Harmless on versions that have it.
@@ -179,6 +191,8 @@ class Client:
     screen_sharing: bool = False  # phone: sharing its own screen for Screen mode
     phone_wanted: str = None      # phone: last camera_state "phone_wanted" sent to it
     language: str = argus_language.DEFAULT_LANGUAGE  # phone: language ARGUS speaks to it ("en" / "bn")
+    speaking: bool = False   # phone: playing ARGUS's voice right now (audio_state from the app)
+    speaking_at: float = 0.0
 
 
 class ConnectionManager:
@@ -279,8 +293,8 @@ def set_status(state):
 # ==========================================
 # 1b. REPLY LANGUAGE: English or Bengali
 # ==========================================
-# Each phone has its own language; the PC app and the PC microphone share one. Bengali is used in
-# Assistive mode (and while walking guidance runs); Screen, Live and Sign mode stay English. The model
+# Each phone has its own language; the PC app and the PC microphone share one. Bangla is the default
+# and is used in every mode; the English button switches the whole device to English. The model
 # always works in English. Sentences for a Bengali listener are translated just before they are spoken
 # (argus_language.py) and spoken with a Bangla voice (argus_tts.py).
 def device_language(origin, requester=None):
@@ -300,22 +314,14 @@ def device_mode(origin, requester=None):
     return ws_manager.pc_mode
 
 
-def bangla_active(origin, requester=None):
-    """Assistive mode, or walking guidance for this device (it may have been started from another mode)."""
-    if device_mode(origin, requester) == argus_language.BANGLA_MODE:
-        return True
-    return bool(guide["on"] and guide["origin"] == origin and (origin != "phone" or guide["requester"] is requester))
-
-
 def reply_language(origin, requester=None):
-    """The language ARGUS speaks to that device right now: Bengali only in Assistive mode."""
-    lang = device_language(origin, requester)
-    return lang if lang == "en" or bangla_active(origin, requester) else "en"
+    """The language ARGUS speaks to that device: its chosen language, in every mode."""
+    return device_language(origin, requester)
 
 
 def language_state(client):
     lang = client.language if client.kind == "phone" else ws_manager.pc_language
-    return {"event": "language_state", "language": lang, "scope": argus_language.BANGLA_MODE,
+    return {"event": "language_state", "language": lang, "scope": argus_language.SCOPE,
             "languages": [{"code": code, "label": label, "native": argus_language.NATIVE_NAMES[code]}
                           for code, label in argus_language.LANGUAGES.items()],
             "translator": argus_language.translator.status()}
@@ -369,10 +375,7 @@ def set_language(lang, origin="pc", client=None, announce=True, retry=False):
         who = (client.name or "Phone") if requester is not None else "PC"
         log_event("LANGUAGE", f"{who} now speaks {argus_language.LANGUAGES[lang]}.")
     if announce:
-        if lang == "bn" and not bangla_active(origin, requester):
-            speak(argus_language.SWITCHED_ELSEWHERE, lang="en", origin=origin, requester=requester)
-        else:
-            speak(argus_language.SWITCHED[lang], lang=lang, origin=origin, requester=requester)
+        speak(argus_language.SWITCHED[lang], lang=lang, origin=origin, requester=requester)
 
 
 _translation_note = 0.0
@@ -552,6 +555,7 @@ class PromptRequest:
     stt_ms: int = None
     stream_audio: bool = True  # speak sentence by sentence (older phone apps play one clip per reply)
     guide: bool = False        # an automatic walking-guidance update, not a question
+    find: str = ""             # an automatic "where is it now?" update while finding something
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
 
@@ -597,7 +601,10 @@ def forget_conversation(origin=None):
 # Walking guidance state (see section 7b)
 guide_lock = threading.Lock()
 guide = {"on": False, "origin": "pc", "requester": None, "last_done": 0.0, "last_text": "", "clear_said": 0.0,
-         "in_flight": False}
+         "in_flight": False,
+         # finding something ("where is the door?"): what, since when, pictures without it, seen yet,
+         # and whether walking guidance was on before (it carries on once the thing is found)
+         "target": "", "target_since": 0.0, "misses": 0, "seen": False, "resume_guide": False}
 
 
 # ==========================================
@@ -1021,7 +1028,9 @@ def detect_wake_call(text):
     match = re.match(rf"^(?:(?:{WAKE_PREFIXES})\s+)?(?:{ARGUS_PHONETIC_VARIANTS})(?:\s+|$)(.*)$", clean)
     if match:
         return True, " ".join(match.group(1).split())
-    return False, ""
+    # Any other spelling that sounds like "Argus" (agus, augus, arigus, agas), also in Bangla letters
+    woke, rest = argus_language.find_wake(text)
+    return (True, rest) if woke else (False, "")
 
 
 def is_own_echo(heard, window_s=30.0):
@@ -1193,6 +1202,18 @@ def parse_language_command(text):
     clean = normalize_command_text(text)
     clean = re.sub(rf"^(?:(?:hey|ok|okay)\s+)?(?:{ARGUS_PHONETIC_VARIANTS})\s+", "", clean)
     return argus_language.parse_language_command(clean)
+
+
+FOUND_PATTERN = re.compile(r"^(?:(?:hey|ok|okay|yes)\s+)?(?:argus\s+)?(?:i\s+)?(?:found it|got it|have it|"
+                           r"found|i have found it|ive found it|i can feel it|i touched it|thats it)(?:\s+thanks?)?"
+                           r"(?:\s+(?:you|argus))?$")
+
+
+def is_found(text):
+    """'found it' / 'got it' while ARGUS is finding something."""
+    with guide_lock:
+        finding = guide["on"] and bool(guide["target"])
+    return finding and bool(FOUND_PATTERN.match(normalize_command_text(text)))
 
 
 def is_guide_start(text):
@@ -1438,6 +1459,22 @@ def pick_frame(req):
     return frame, source
 
 
+DARK_LEVEL = env_float("ARGUS_DARK_LEVEL", 25.0)  # average brightness (0-255) below which a picture is "too dark"
+DARK_REPEAT_S = 20.0
+DARK_MESSAGE = "It is too dark for me to see. Turn on the room light, or say torch on."
+
+
+def too_dark(frame):
+    """True for a nearly black camera picture (lights off, the camera covered, a dark pocket)."""
+    if DARK_LEVEL <= 0:
+        return False
+    try:
+        gray = cv2.cvtColor(cv2.resize(frame, (64, 48), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    except Exception:
+        return False
+    return float(gray.mean()) < DARK_LEVEL and float(np.percentile(gray, 90)) < DARK_LEVEL * 2.5
+
+
 def no_frame_message(req, source):
     if source == "phone_screen":
         return "I can't see your phone's screen. Tap Share screen in the ARGUS app, then ask again."
@@ -1491,7 +1528,15 @@ def process_prompt(req: PromptRequest):
 def _process_prompt(req: PromptRequest):
     cancel_generation.clear()
     queue_ms = int((time.time() - req.t0) * 1000)
-    if not req.guide and argus_language.has_bengali(req.text):
+    bangla = not req.guide and argus_language.has_bengali(req.text)
+    bangla_target = argus_language.bangla_find(req.text) if bangla and req.mode == "assistive" else None
+    fixed = (f"Where is the {bangla_target}?" if bangla_target
+             else argus_language.bangla_intent(req.text) if bangla else None)
+    if fixed:
+        # "দরজা কোথায়?", "এটা কত টাকা?", "এটা পড়ো": everyday questions need no translation (work offline too)
+        log_event("LANGUAGE", f"Question in English: {fixed}")
+        req.text = fixed
+    elif not req.guide and argus_language.has_bengali(req.text):
         # A question typed in Bangla: the model reads English, so translate it first.
         english = argus_language.to_english(req.text)
         if english:
@@ -1506,6 +1551,28 @@ def _process_prompt(req: PromptRequest):
             stop_guide("I can't see the camera, so I stopped guiding. Turn the camera on and say guide me.")
             return
         answer_with_error(req, msg)
+        return
+
+    if source not in ("screen", "phone_screen") and too_dark(frame):
+        # Blind users often have the lights off; the model would only guess in a black picture.
+        if req.guide:
+            with guide_lock:
+                guide["in_flight"] = False
+                guide["last_done"] = now = time.time()
+                say = now - guide.get("dark_said", 0.0) > DARK_REPEAT_S
+                if say:
+                    guide["dark_said"] = now
+            if say:
+                announce_guidance(req, DARK_MESSAGE, False, ASSIST_TTS_RATE)
+            return
+        log_event("ROUTER", f"Too dark to see (from {source}).")
+        answer_with_error(req, DARK_MESSAGE)
+        return
+
+    # "Where is the door?" in Assistive mode: find it and keep guiding the user to it (find_step)
+    find_target = req.find or (parse_find_target(req.text) if req.mode == "assistive" and not req.guide else None)
+    if find_target:
+        find_step(req, frame, find_target)
         return
 
     assistive = req.mode == "assistive"
@@ -1670,8 +1737,8 @@ def _process_prompt(req: PromptRequest):
 # when the path stays clear, and ends with "stop guiding", "okay stop", "goodbye" or the Guide button.
 
 
-def _guide_status(on, origin, requester):
-    payload = {"event": "guide_status", "on": on}
+def _guide_status(on, origin, requester, target=""):
+    payload = {"event": "guide_status", "on": on, "target": target}
     if origin == "phone" and requester is not None:
         ws_manager.send_to_sync(requester, payload)
     ws_manager.broadcast_sync(payload, dashboards_only=True)
@@ -1698,7 +1765,8 @@ def start_guide(origin="pc", requester=None, announce=True):
         set_pc_mode("assistive")
     with guide_lock:
         guide.update(on=True, origin=origin, requester=requester, last_done=0.0, last_text="",
-                     clear_said=0.0, in_flight=False)
+                     clear_said=0.0, in_flight=False, target="", resume_guide=False)
+    obstacle_watcher.start()
     log_event("GUIDE", "Walking guidance on.")
     _guide_status(True, origin, requester)
     if announce:
@@ -1711,7 +1779,8 @@ def stop_guide(message=None):
         if not guide["on"]:
             return
         origin, requester = guide["origin"], guide["requester"]
-        guide.update(on=False, requester=None, in_flight=False)
+        guide.update(on=False, requester=None, in_flight=False, target="", resume_guide=False)
+    obstacle_watcher.stop()
     log_event("GUIDE", "Walking guidance off.")
     _guide_status(False, origin, requester)
     if message:
@@ -1831,6 +1900,14 @@ def is_bare_warning(text):
     return len(words) == 0
 
 
+def listener_talking(origin, requester=None):
+    """True while ARGUS's voice is still playing for that listener (the phone says so with audio_state)."""
+    if origin == "phone":
+        client = ws_manager.clients.get(requester)
+        return bool(client and client.speaking and time.time() - client.speaking_at < 30)
+    return tts_playing.is_set()
+
+
 def finish_guide_update(req, raw, rate):
     """Speak a guidance update: warnings at once (with the reason), the same calm description at most every
     GUIDE_REPEAT_S. The server decides when to say stop, so the model can't just repeat 'Stop'."""
@@ -1845,16 +1922,25 @@ def finish_guide_update(req, raw, rate):
     with guide_lock:
         guide["in_flight"] = False
         guide["last_done"] = now
-        if not guide["on"] or not answer:
+        if not guide["on"] or guide["target"] or not answer:
             return
+        if now - guide.get("detector_at", 0.0) < 4.0:
+            return  # the detector just warned about what is ahead; don't talk over it
+        if not urgent and listener_talking(req.origin, req.requester):
+            return  # still answering the user's question (or the last update): a calm update can wait
         similar = SequenceMatcher(None, clean, guide["last_text"]).ratio() > (0.95 if urgent else 0.6)
         hold = 5.0 if urgent else GUIDE_REPEAT_S  # repeat the same warning at most every 5 s
         if similar and now - guide["clear_said"] < hold:
             return
         guide["last_text"] = clean
         guide["clear_said"] = now  # time of the last spoken update
-    if urgent:
-        play_hazard_alert()  # beep first so the warning is noticed
+    announce_guidance(req, answer, urgent, rate)
+
+
+def announce_guidance(req, answer, urgent, rate):
+    """Say a guidance sentence (in the listener's language) and show it in the apps."""
+    if urgent and req.origin == "pc":
+        play_hazard_alert()  # beep first so the warning is noticed (the phone vibrates)
     say, say_lang = answer, "en"
     if reply_language(req.origin, req.requester) == "bn":
         bangla = argus_language.to_bangla(answer)
@@ -1872,6 +1958,299 @@ def finish_guide_update(req, raw, rate):
     ws_manager.broadcast_sync(payload, dashboards_only=True)
 
 
+# ------------------------------------------------------------------
+# Fast obstacle warnings (argus_obstacles.py): a detector checks every picture while guiding
+# ------------------------------------------------------------------
+def guide_camera():
+    """The camera walking guidance looks through: the guiding phone's chosen camera, or the PC's."""
+    with guide_lock:
+        on, origin, requester = guide["on"], guide["origin"], guide["requester"]
+    if not on:
+        return None
+    if origin == "phone":
+        client = ws_manager.clients.get(requester)
+        return (client.camera or "phone") if client else None
+    return ws_manager.pc_camera
+
+
+def obstacle_warning(text, kind):
+    """The detector saw something close in the path (or a vehicle coming): say it at once."""
+    with guide_lock:
+        if not guide["on"]:
+            return
+        origin, requester = guide["origin"], guide["requester"]
+        guide["last_text"] = normalize_command_text(text)
+        guide["clear_said"] = guide["detector_at"] = time.time()
+    print(f"[OBSTACLES] {text}")
+    req = PromptRequest(text, origin, requester, "assistive", stream_audio=False, guide=True)
+    announce_guidance(req, text, True, ASSIST_TTS_RATE)
+
+
+def on_obstacle_state(state):
+    if state == "ready":
+        log_event("GUIDE", "Fast obstacle warnings are on.")
+    elif state == "missing":
+        log_event("GUIDE", "Fast obstacle warnings are off: install them with  pip install ultralytics")
+
+
+obstacle_watcher = argus_obstacles.ObstacleWatcher(obstacle_warning, argus_language.MODELS_DIR, on_obstacle_state)
+
+
+# ------------------------------------------------------------------
+# Finding things ("where is the door?", "find my cup", "take me to the window")
+# ------------------------------------------------------------------
+# The first answer says where it is, or to turn slowly. Then ARGUS keeps looking every couple of seconds
+# while the user turns and walks, says where it is as it comes closer, and stops when it is within
+# reach, when the user says "found it" / "stop guiding", or after FIND_TIMEOUT_S. The detector finds
+# everyday objects exactly (chair, cup, bottle, bed...); everything else (door, window, switch, fan)
+# comes from the vision-language model.
+FIND_INTERVAL_S = env_float("ARGUS_FIND_INTERVAL", 2.0)
+FIND_TIMEOUT_S = env_float("ARGUS_FIND_TIMEOUT", 60.0)
+FIND_PATTERN = re.compile(
+    r"^(?:(?:hey|ok|okay|so|and)\s+)?(?:argus\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?(?:please\s+)?(?:"
+    r"where(?:s| is| are)\s+(?P<a>.+?)"
+    r"|(?:help me\s+)?(?:find|locate|look for|search for)\s+(?P<b>.+?)"
+    r"|(?:take|guide|lead|bring|walk)\s+me\s+(?:to|towards?)\s+(?P<c>.+?)"
+    r"|(?:show me|i(?:m| am) looking for|i want to find|i need to find|i (?:cant|can not|cannot) find)\s+(?P<d>.+?)"
+    r")(?:\s+(?:please|now|here|in (?:this|the) room|in front of me|located))*$")
+FIND_REJECT = re.compile(r"^(?:i|am i|we|you|it|its|that|this|they|he|she|them|those|these|everyone|everything|"
+                         r"something|anything|the way|my way|the path|to go|exit|the exit)$|"
+                         r"\b(coming|going|moving|from|doing|happening|safe|written)\b")
+
+
+def parse_find_target(text):
+    """'Where is the fan switch?' -> 'fan switch'; 'find my glass of water' -> 'glass of water'; else None."""
+    m = FIND_PATTERN.match(normalize_command_text(text))
+    if not m:
+        return None
+    target = next(v for v in m.groups() if v)
+    target = re.sub(r"^(?:the|my|a|an|some|our)\s+", "", target.strip())
+    if not target or FIND_REJECT.search(target) or len(target.split()) > 5:
+        return None
+    return target
+
+
+FIND_PROMPT = ("This photo is from a camera on the chest of a blind person who is looking for the {target}. "
+               "Look carefully for the {target}. Answer in exactly this pattern:\n"
+               "Seen: yes or no\nWhere: left, slightly left, ahead, slightly right or right\n"
+               "Height: floor, knee, waist, chest, head or above head\nSteps: how many steps away\n"
+               "Next to: what it is on or next to")
+FIND_FIELD = re.compile(r"^\s*[-*]?\s*(SEEN|WHERE|HEIGHT|STEPS|DISTANCE|NEXT TO)\s*[:=-]\s*(.*)$",
+                        re.IGNORECASE | re.MULTILINE)
+_WHERE_WORDS = [("slightly left", "a little to your left"), ("slightly right", "a little to your right"),
+                ("left", "on your left"), ("right", "on your right"), ("ahead", "straight ahead"),
+                ("front", "straight ahead"), ("center", "straight ahead"), ("centre", "straight ahead"),
+                ("middle", "straight ahead")]
+_HEIGHT_WORDS = {"floor": "on the floor", "knee": "at knee height", "waist": "at waist height",
+                 "chest": "at chest height", "head": "at head height", "above": "above your head",
+                 "ceiling": "on the ceiling"}
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+                 "nine": 9, "ten": 10, "half": 0.5, "a": 1}
+
+
+def parse_find_answer(raw):
+    """The model's pattern -> {"seen": bool, "where": "...", "height": "...", "steps": float|None, "near": "..."}
+    or None when it didn't answer in the pattern."""
+    fields = {k.upper(): v.strip(" .") for k, v in FIND_FIELD.findall(raw or "")}
+    if not fields:
+        return None
+    seen_text = fields.get("SEEN", "").lower()
+    where_text = fields.get("WHERE", "").lower()
+    seen = seen_text.startswith("yes") or (not seen_text and bool(where_text))
+    if seen_text.startswith("no") or re.search(r"\b(not (?:visible|seen|found)|nowhere|unknown|none)\b", where_text):
+        seen = False
+    where = next((said for word, said in _WHERE_WORDS if word in where_text), "")
+    height_text = fields.get("HEIGHT", "").lower()
+    height = next((said for word, said in _HEIGHT_WORDS.items() if word in height_text), "")
+    steps_text = (fields.get("STEPS") or fields.get("DISTANCE") or "").lower()
+    steps = None
+    m = re.search(r"\d+(?:\.\d+)?", steps_text)
+    if m:
+        steps = float(m.group(0))
+    else:
+        steps = next((n for w, n in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", steps_text)), None)
+    near = fields.get("NEXT TO", "").strip()
+    if re.fullmatch(r"(?i)(nothing|none|n/?a|unknown|-)?", near):
+        near = ""
+    return {"seen": seen and bool(where), "where": where, "height": height, "steps": steps, "near": near[:60]}
+
+
+def _steps_phrase(steps):
+    if steps is None:
+        return ""
+    if steps <= 1:
+        return "within arm's reach"
+    if steps <= 1.5:
+        return "about one step away"
+    n = int(round(steps))
+    return f"about {['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][min(n, 10)]} steps away"
+
+
+def compose_find(target, found):
+    """A parsed answer -> (sentence, reached). 'The door is a little to your right, about three steps away.'"""
+    parts = [found["where"]]
+    if found["height"] and found["height"] not in ("at chest height",):
+        parts.append(found["height"])
+    steps = _steps_phrase(found["steps"])
+    if steps:
+        parts.append(steps)
+    sentence = f"The {target} is " + ", ".join(p for p in parts if p) + "."
+    near = found["near"].lower().strip(" .")
+    if near and len(near.split()) <= 6:
+        if near.startswith(("on ", "next to ", "near ", "under ", "above ", "in ", "behind ", "beside ")):
+            sentence += f" It is {near}."
+        else:
+            sentence += f" It is next to the {re.sub(r'^(?:the|a|an|my|your|some) ', '', near)}."
+    reached = found["steps"] is not None and found["steps"] <= 1
+    return sentence, reached
+
+
+def find_instruction(where, reached):
+    if reached:
+        return "Reach out slowly, it is right in front of you."
+    if where == "straight ahead":
+        return "Walk slowly toward it, I will keep telling you."
+    if "left" in where:
+        return "Turn a little to your left, then walk slowly toward it."
+    return "Turn a little to your right, then walk slowly toward it."
+
+
+def start_find(origin, requester, target):
+    now = time.time()
+    with guide_lock:
+        resume = guide["on"] and not guide["target"] and guide["origin"] == origin and \
+            (origin != "phone" or guide["requester"] is requester)
+        guide.update(on=True, origin=origin, requester=requester, target=target, target_since=now, misses=0,
+                     seen=False, resume_guide=resume, last_done=now, in_flight=False, last_text="",
+                     clear_said=0.0)
+    obstacle_watcher.start()
+    log_event("GUIDE", f"Looking for the {target}.")
+    _guide_status(True, origin, requester, target)
+
+
+def end_find(message=None, rate=None):
+    """Stop looking. Walking guidance carries on if it was on before; otherwise guiding ends."""
+    with guide_lock:
+        if not guide["on"] or not guide["target"]:
+            return
+        origin, requester, resume = guide["origin"], guide["requester"], guide["resume_guide"]
+        guide.update(target="", resume_guide=False, last_done=time.time(), in_flight=False)
+    if resume:
+        _guide_status(True, origin, requester)
+        log_event("GUIDE", "Finding done; walking guidance carries on.")
+        if message:
+            speak(message, origin=origin, requester=requester, rate=rate or ASSIST_TTS_RATE)
+    else:
+        stop_guide(message)
+
+
+def locate_target(req, frame, target):
+    """Where is it in this picture? (found dict or None, raw model text). The detector first, for
+    everyday objects; the vision-language model for everything else."""
+    if obstacle_watcher.model is not None:
+        try:
+            sentence, det = obstacle_watcher.locate(frame, target)
+        except Exception as exc:
+            print(f"[FIND] Detector failed: {exc}")
+            sentence, det = None, None
+        if det is not None:
+            where = argus_obstacles.clock_words(det.cx)
+            size = max(det.x2 - det.x1, det.y2 - det.y1)
+            steps = 1 if size >= 0.6 else 1.5 if size >= 0.35 else 2 if size >= 0.2 else 3.5 if size >= 0.1 else 5
+            height = "on the floor" if det.y1 > 0.75 else "above your head" if det.y2 < 0.2 else ""
+            return {"seen": True, "where": where, "height": height, "steps": steps, "near": "",
+                    "detector": True}, sentence
+    pil_image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    pil_image.thumbnail((MAX_IMAGE_PX, MAX_IMAGE_PX), Image.LANCZOS)
+    messages = [{"role": "user", "content": [
+        {"type": "image", "image": pil_image},
+        {"type": "text", "text": FIND_PROMPT.replace("{target}", target)}]}]
+    with vlm_lock:
+        text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        image_inputs, video_inputs = process_vision_info(messages)
+        inputs = processor(text=[text], images=image_inputs, videos=video_inputs,
+                           padding=True, return_tensors="pt").to(vlm.device)
+        with torch.inference_mode():
+            out = vlm.generate(**inputs, max_new_tokens=60, do_sample=False, repetition_penalty=1.1)
+        raw = processor.batch_decode(out[:, inputs.input_ids.shape[1]:], skip_special_tokens=True)[0]
+        del inputs
+    print("[FIND RAW] " + " | ".join(l.strip() for l in raw.splitlines() if l.strip()))
+    return parse_find_answer(raw), raw
+
+
+def find_step(req, frame, target):
+    """One look for `target`: the answer to the user's question, or an automatic update while finding."""
+    found, _raw = locate_target(req, frame, target)
+    now = time.time()
+    rate = ASSIST_TTS_RATE
+    if found and found["seen"]:
+        sentence, reached = compose_find(target, found)
+        answer = f"{sentence} {find_instruction(found['where'], reached)}"
+    else:
+        sentence, reached, answer = "", False, ""
+
+    if not req.guide:  # the user's own question: always answered
+        if not answer:
+            answer = (f"I can't see the {target} yet. Turn slowly to your right, and I will tell you when I see it.")
+        send_reply(req, {"event": "argus_reply_start", "id": req.id, "mode": req.mode, "ocr": False, "route": "find"})
+        latency.start(req, ocr=0, image_px=MAX_IMAGE_PX, queue_ms=int((now - req.t0) * 1000))
+        speak(answer, req, rate=rate, seq=0)
+        send_reply(req, {"event": "argus_reply", "id": req.id, "text": answer, "mode": req.mode, "ocr": False,
+                         "route": "find"})
+        remember(req.origin, "user", req.text)
+        remember(req.origin, "argus", answer)
+        last_said[req.origin] = (answer, "en")
+        log_event("FIND", answer)
+        latency.done(req.id, "text")
+        if reached:
+            with guide_lock:
+                active = guide["on"] and guide["target"] == target
+            if active:
+                end_find()
+            return
+        start_find(req.origin, req.requester, target)
+        with guide_lock:
+            guide["seen"] = bool(sentence)
+            guide["last_text"] = normalize_command_text(answer)
+            guide["clear_said"] = now
+        return
+
+    # an automatic update
+    with guide_lock:
+        guide["in_flight"] = False
+        guide["last_done"] = now
+        if not guide["on"] or guide["target"] != target:
+            return
+        since, misses, seen_before = guide["target_since"], guide["misses"], guide["seen"]
+        if answer:
+            guide["misses"] = 0
+            guide["seen"] = True
+        else:
+            guide["misses"] = misses = misses + 1
+    if reached:
+        end_find(answer, rate)
+        return
+    if not answer:
+        if now - since > FIND_TIMEOUT_S:
+            end_find(f"I couldn't find the {target} here. Try another room, or ask me again.", rate)
+            return
+        if seen_before and misses == 1:
+            answer = f"I lost sight of the {target}. Turn slowly back."
+        elif misses in (4, 9, 14):
+            answer = f"Keep turning slowly. I still can't see the {target}."
+        else:
+            return
+    if listener_talking(req.origin, req.requester):
+        return
+    clean = normalize_command_text(answer)
+    with guide_lock:
+        if SequenceMatcher(None, clean, guide["last_text"]).ratio() > 0.85 and now - guide["clear_said"] < 6:
+            return
+        guide["last_text"] = clean
+        guide["clear_said"] = now
+    announce_guidance(req, answer, False, rate)
+
+
 def guide_worker():
     """Queues a guidance update whenever ARGUS is free and the interval has passed."""
     while system_is_running:
@@ -1879,8 +2258,8 @@ def guide_worker():
         with guide_lock:
             if not guide["on"] or guide["in_flight"]:
                 continue
-            origin, requester = guide["origin"], guide["requester"]
-            due = time.time() - guide["last_done"] >= GUIDE_INTERVAL_S
+            origin, requester, target = guide["origin"], guide["requester"], guide["target"]
+            due = time.time() - guide["last_done"] >= (FIND_INTERVAL_S if target else GUIDE_INTERVAL_S)
         if origin == "phone" and requester not in ws_manager.clients:
             stop_guide()
             continue
@@ -1890,8 +2269,12 @@ def guide_worker():
             continue  # wait until ARGUS has finished talking
         with guide_lock:
             guide["in_flight"] = True
-        prompt_queue.put(PromptRequest("Guide me: what matters for my next few steps?", origin, requester,
-                                       "assistive", stream_audio=False, guide=True))
+        if target:
+            prompt_queue.put(PromptRequest(f"Where is the {target} now?", origin, requester, "assistive",
+                                           stream_audio=False, guide=True, find=target))
+        else:
+            prompt_queue.put(PromptRequest("Guide me: what matters for my next few steps?", origin, requester,
+                                           "assistive", stream_audio=False, guide=True))
 
 
 def translate_caption_to_english(text, source_label):
@@ -1921,6 +2304,8 @@ def slt_source(client):
 def route_frame(source, frame, ts=None):
     """Stores a camera frame and hands it to every sign language session that watches that camera."""
     store_camera_frame(source, frame)
+    if obstacle_watcher.watching and source == guide_camera():
+        obstacle_watcher.push(frame)
     for c in list(ws_manager.clients.values()):
         if c.slt is not None and slt_source(c) == source:
             c.slt.push_frame(frame, ts)
@@ -2103,7 +2488,7 @@ def audio_worker():
         ws_manager.broadcast_sync({"event": "mic_status", "available": False, "enabled": False})
         return
 
-    # Spoken Bangla (Assistive mode in Bengali): Google's online recognizer, run next to Whisper so it
+    # Spoken Bangla (Bangla chosen on the PC): Google's online recognizer, run next to Whisper so it
     # adds little delay. Whisper keeps listening for the English wake word and commands.
     bn_recognizer = sr.Recognizer()
     bn_recognizer.operation_timeout = 6
@@ -2156,6 +2541,11 @@ def audio_worker():
 
     def handle_stop_or_sleep(heard, overlapped=False):
         global assistant_state
+        if is_found(heard):
+            interrupt_tts()
+            clear_pending_prompts()
+            end_find("Great, you found it.")
+            return True
         if is_guide_stop(heard):
             interrupt_tts()
             clear_pending_prompts()
@@ -2220,6 +2610,12 @@ def audio_worker():
                 english_wake = assistant_state == "idle" and bool(heard) and detect_wake_call(heard)[0]
                 if english_wake and not overlapped:
                     bn_future = bn_pool.submit(recognize_bangla, audio)  # "Hey Argus" + a Bangla question
+                elif (assistant_state == "idle" and not overlapped and heard and clip_s <= 4.0
+                      and normalize_command_text(heard).split()[:1] in (["hey"], ["hi"], ["he"], ["hay"], ["ok"],
+                                                                         ["okay"], ["hello"], ["a"], ["eh"])):
+                    # "Hey ..." that Whisper couldn't place, e.g. "হেই আগাস" heard as "Hey, I guess":
+                    # the Bangla recognizer gets a look too, and find_wake() checks its spelling.
+                    bn_future = bn_pool.submit(recognize_bangla, audio)
                 bn_text = None
                 if bn_future is not None:
                     try:
@@ -2340,7 +2736,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-11-17 Bangla guide build"
+ARGUS_BUILD = "2026-11-28 blind home-test build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
@@ -2451,7 +2847,7 @@ def hello_payload(client):
         "max_image_px": MAX_IMAGE_PX,
         "ocr_max_px": OCR_MAX_PX,
         "build": ARGUS_BUILD,
-        "features": ["camera_source", "phone_screen", "language"],
+        "features": ["camera_source", "phone_screen", "language", "find", "audio_state", "obstacles"],
         "camera": camera_state(client),
         "language": language_state(client),
     }
@@ -2560,6 +2956,11 @@ async def handle_message(client, data):
         if frame is not None:
             store_camera_frame("phone_screen", frame)
 
+    elif event == "audio_state":
+        # The phone is playing ARGUS's voice (or stopped): calm guidance updates wait until it is done.
+        client.speaking = bool(data.get("playing"))
+        client.speaking_at = time.time()
+
     elif event == "app_state":
         pass  # the phone app came to the front or went to the background (informational)
 
@@ -2640,6 +3041,9 @@ async def handle_message(client, data):
         voice_mode, mode_opts = parse_mode_command(text)
         if voice_mode:
             apply_mode_command(voice_mode, mode_opts, origin, ws if origin == "phone" else None, client)
+            return
+        if is_found(text):
+            end_find("Great, you found it.")
             return
         if is_guide_start(text) or is_guide_stop(text):
             if is_guide_start(text):

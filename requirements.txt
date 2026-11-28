@@ -5,7 +5,7 @@
 # Vision-language model
 transformers==4.56.1
 accelerate
-peft
+peft<1.0  # peft 1.0 drops support for the transformers version pinned above
 qwen-vl-utils
 einops
 pillow
@@ -44,6 +44,12 @@ pygrabber; sys_platform == "win32"
 dxcam; sys_platform == "win32"
 mss
 nvidia-ml-py
+
+# Fast obstacle warnings while walking guidance runs (src/argus_obstacles.py, YOLO, about 20 MB).
+# Linux: setup_linux.sh installs the matching torchvision first, so this line is safe there.
+# Windows: run  python install_obstacles.py  instead, because a plain "pip install ultralytics"
+# can replace the CUDA build of PyTorch with a slow CPU one. ARGUS runs without it too.
+ultralytics; sys_platform == "linux"
 
 # Sign language mode (see sign_language/README.md)
 mediapipe>=0.10.20

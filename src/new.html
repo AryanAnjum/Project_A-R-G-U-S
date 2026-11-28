@@ -325,9 +325,9 @@ body.demo #promptInput { font-size: 17px; }
     <span id="gpuLabel">GPU --</span>
     <button type="button" class="phone-btn" id="phoneBtn" title="Connect a phone on the same network"><svg class="icon"><use href="#i-phone"/></svg><span id="phoneBtnText">Connect phone</span></button>
     <span class="lang-note" id="langNote" hidden></span>
-    <div class="lang-switch" id="langSwitch" role="group" aria-label="Language ARGUS speaks" title="Language ARGUS speaks, answers and listens in, in Assistive mode. Screen, Live and Sign mode stay English. You can also say: Argus, speak Bengali.">
-      <button type="button" class="lang-btn active" data-lang="en">English</button>
-      <button type="button" class="lang-btn" data-lang="bn" lang="bn">বাংলা</button>
+    <div class="lang-switch" id="langSwitch" role="group" aria-label="Language ARGUS speaks" title="Language ARGUS speaks, answers and listens in, in every mode. Bangla is the default; press English to switch everything to English. You can also say: Argus, speak English.">
+      <button type="button" class="lang-btn active" data-lang="bn" lang="bn">বাংলা</button>
+      <button type="button" class="lang-btn" data-lang="en">English</button>
     </div>
     <button type="button" class="demo-btn" id="demoBtn" title="Large text for presenting: bigger chat and captions" aria-pressed="false">Aa</button>
     <button type="button" class="theme-btn" id="themeBtn" title="Switch between night and day colors"><svg class="icon sun"><use href="#i-sun"/></svg><svg class="icon moon"><use href="#i-moon"/></svg></button>
@@ -472,9 +472,11 @@ const state = {
   cameraOn: false, screenImg: new Image(), screenReady: false,
   replies: new Map(), sltLanguage: "de", lastFrameSent: 0,
   camera: "pc", remoteImg: null, remoteLoop: 0, head: {}, headNote: "", phones: 0,
-  language: "en", languageChosen: false, bodies: new Map(), translations: new Map(),
+  language: "bn", languageChosen: false, bodies: new Map(), translations: new Map(),
 };
-try { const l = localStorage.getItem("argus-language"); if (["en", "bn"].includes(l)) { state.language = l; state.languageChosen = true; } } catch (e) { /* storage blocked */ }
+// Bangla is the default. Only a choice made on the buttons is remembered (a new key, so the English that
+// earlier builds saved by themselves doesn't override the new default).
+try { const l = localStorage.getItem("argus-language-choice"); if (["en", "bn"].includes(l)) { state.language = l; state.languageChosen = true; } } catch (e) { /* storage blocked */ }
 try { const c = localStorage.getItem("argus-camera"); if (["pc", "head", "phone"].includes(c)) state.camera = c; } catch (e) { /* storage blocked */ }
 
 /* ---------- WebSocket ---------- */
@@ -520,7 +522,7 @@ function setConnected(ok) {
 const HANDLERS = {
   hello(d) {
     $("gpuLabel").textContent = `${d.gpu_name} · ${d.vram_total} GB`;
-    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-11-17 Bangla guide build`);
+    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-11-28 blind home-test build`);
     if (d.language) languageState(d.language);
     if (d.max_image_px) state.maxPx = d.max_image_px;
     if (d.ocr_max_px) state.ocrPx = d.ocr_max_px;
@@ -648,7 +650,6 @@ const LANGUAGE_NAMES = { en: "English", bn: "Bengali" };
 function languageState(d) {
   if (["en", "bn"].includes(d.language) && d.language !== state.language) {
     state.language = d.language;
-    try { localStorage.setItem("argus-language", d.language); } catch (e) { /* storage blocked */ }
   }
   document.querySelectorAll("#langSwitch .lang-btn").forEach((b) => b.classList.toggle("active", b.dataset.lang === state.language));
   state.translator = d.translator || {};
@@ -665,20 +666,17 @@ function renderLangNote() {
       : /download|connect|internet/i.test(tr.error || "")
       ? "Bengali couldn't download. Check this PC's internet, then press বাংলা again."
       : "Bengali couldn't load on this PC. Point here for the reason, or press বাংলা to try again.";
-  } else if (state.language === "bn" && state.mode !== "assistive") {
-    text = "বাংলা in Assistive mode";
   }
-  note.textContent = text; note.title = tr.error || (text && tr.state !== "error"
-    ? "ARGUS speaks and listens in Bangla in Assistive mode; Screen, Live and Sign stay English." : text);
+  note.textContent = text; note.title = tr.error || text;
   note.hidden = !text;
   note.classList.toggle("warn", tr.state === "error");
 }
 function chooseLanguage(lang) {
   state.languageChosen = true;
-  try { localStorage.setItem("argus-language", lang); } catch (e) { /* storage blocked */ }
+  try { localStorage.setItem("argus-language-choice", lang); } catch (e) { /* storage blocked */ }
   send({ event: "set_language", language: lang });
-  addLog("LANGUAGE", lang === "bn" ? "ARGUS will speak and listen in Bengali in Assistive mode"
-                                     : "ARGUS will speak English");
+  addLog("LANGUAGE", lang === "bn" ? "ARGUS will speak and listen in Bangla in every mode"
+                                     : "ARGUS will speak and listen in English in every mode");
 }
 function appendReply(id, text) {
   if (!state.replies.has(id)) startReply(id);

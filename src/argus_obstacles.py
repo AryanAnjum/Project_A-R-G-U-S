@@ -1,0 +1,375 @@
+"""Fast obstacle warnings and object finding for a blind user, from an object detector (YOLO).
+
+The vision-language model describes the scene every few seconds. That is too slow for a chair one
+step ahead, so while walking guidance (or finding something) is on, this detector looks at every
+camera picture the phone sends (two to four a second) and warns at once when something the user
+could walk into is close and in their path, or a vehicle is coming toward them:
+
+    "Careful! There is a chair ahead of you. Move a little to your left to go around it."
+    "Stop. There is a table ahead of you. Move a little to your right to go around it."
+    "Careful! A car is coming toward you. Stand still until it passes."
+
+The sentences use the same wording as the model-based guidance, so they have fixed Bangla
+translations (argus_language.PHRASES_BN) and need no translation model.
+
+It also finds everyday things for "where is the chair / my cup / the bottle" (`locate`), with a
+direction and a rough distance from the box, which is more exact than the language model's guess.
+
+How close is close: the camera is held or worn at chest height, pointing ahead. Something whose box
+reaches the bottom of the picture stands within about two to three steps; when it also fills more
+than half of the picture it is about one step away. Only the middle of the picture (the walking
+corridor) counts as "in the path". People are never warned about: they see the user and make way.
+
+Needs the `ultralytics` package. Without it ARGUS works as before, with the model-based guidance only.
+
+Settings (environment variables):
+    ARGUS_OBSTACLES        1 (default) or 0 to switch the detector off
+    ARGUS_OBSTACLE_MODEL   detector weights, default yolo11s.pt (downloaded once into models/)
+    ARGUS_OBSTACLE_CONF    minimum confidence, default 0.45
+"""
+import os
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+
+ENABLED = os.getenv("ARGUS_OBSTACLES", "1") != "0"
+MODEL_NAME = os.getenv("ARGUS_OBSTACLE_MODEL", "yolo11s.pt")
+CONF = float(os.getenv("ARGUS_OBSTACLE_CONF", "0.45"))
+MIN_INTERVAL_S = 0.2  # at most five pictures a second
+
+# Detector class -> the word ARGUS says. Only things a walker can bump into, or that move toward them.
+OBSTACLES = {
+    "bicycle": "bicycle", "car": "car", "motorcycle": "motorbike", "bus": "bus", "truck": "truck",
+    "bench": "bench", "dog": "dog", "cat": "cat", "horse": "horse", "sheep": "sheep", "cow": "cow",
+    "chair": "chair", "couch": "sofa", "bed": "bed", "dining table": "table", "potted plant": "plant pot",
+    "toilet": "toilet", "refrigerator": "fridge", "suitcase": "suitcase", "oven": "oven",
+}
+VEHICLES = {"bicycle", "car", "motorbike", "bus", "truck"}
+
+# Things a user may ask for ("where is ...") -> detector classes that show it.
+FINDABLE = {
+    "chair": ["chair"], "chairs": ["chair"], "seat": ["chair", "couch", "bench"],
+    "sofa": ["couch"], "couch": ["couch"], "bed": ["bed"], "table": ["dining table"],
+    "dining table": ["dining table"], "desk": ["dining table"],
+    "cup": ["cup"], "mug": ["cup"], "glass": ["cup", "wine glass"], "glass of water": ["cup", "wine glass", "bottle"],
+    "water": ["bottle", "cup", "wine glass"], "water bottle": ["bottle"], "bottle": ["bottle"],
+    "phone": ["cell phone"], "mobile": ["cell phone"], "mobile phone": ["cell phone"], "my phone": ["cell phone"],
+    "remote": ["remote"], "tv remote": ["remote"], "remote control": ["remote"],
+    "tv": ["tv"], "television": ["tv"], "laptop": ["laptop"], "computer": ["laptop", "tv"],
+    "keyboard": ["keyboard"], "mouse": ["mouse"], "book": ["book"], "books": ["book"], "clock": ["clock"],
+    "toilet": ["toilet"], "sink": ["sink"], "basin": ["sink"], "fridge": ["refrigerator"],
+    "refrigerator": ["refrigerator"], "oven": ["oven"], "microwave": ["microwave"],
+    "plant": ["potted plant"], "bag": ["handbag", "backpack", "suitcase"], "backpack": ["backpack"],
+    "handbag": ["handbag"], "suitcase": ["suitcase"], "umbrella": ["umbrella"], "bowl": ["bowl"],
+    "plate": ["bowl"], "spoon": ["spoon"], "knife": ["knife"], "fork": ["fork"], "scissors": ["scissors"],
+    "toothbrush": ["toothbrush"], "vase": ["vase"], "dog": ["dog"], "cat": ["cat"], "person": ["person"],
+    "someone": ["person"], "somebody": ["person"], "people": ["person"], "car": ["car"],
+}
+
+CORRIDOR = (0.3, 0.7)  # the middle of the picture: where the user is about to walk
+NEAR_BOTTOM = 0.9      # the box reaches the bottom tenth of the picture: within about two to three steps
+VERY_NEAR = 0.55       # it also fills more than this share of the picture's height or width: about one step
+REPEAT_S = 6.0         # the same warning again at most this often
+
+
+@dataclass
+class Det:
+    name: str    # detector class, e.g. "dining table"
+    x1: float    # box, as fractions of the picture's width / height (0 = left / top)
+    y1: float
+    x2: float
+    y2: float
+    conf: float
+
+    @property
+    def cx(self):
+        return (self.x1 + self.x2) / 2
+
+    @property
+    def area(self):
+        return max(0.0, self.x2 - self.x1) * max(0.0, self.y2 - self.y1)
+
+
+def in_path(d):
+    """The box covers the walking corridor (enough of it, or its middle)."""
+    lo, hi = CORRIDOR
+    overlap = max(0.0, min(d.x2, hi) - max(d.x1, lo))
+    return overlap >= 0.35 * (hi - lo) or d.x1 <= 0.5 <= d.x2
+
+
+def nearness(d):
+    """0 = not close, 1 = within about two to three steps, 2 = about one step away."""
+    if d.y2 < NEAR_BOTTOM:
+        return 0
+    if (d.y2 - d.y1) >= VERY_NEAR or (d.x2 - d.x1) >= VERY_NEAR:
+        return 2
+    return 1
+
+
+def _side_blocked(dets, lo, hi, skip):
+    return any(o is not skip and o.name in OBSTACLES and nearness(o) and min(o.x2, hi) - max(o.x1, lo) > 0.05
+               for o in dets)
+
+
+def way_around(target, dets):
+    """Which way to step around `target`: the side away from it, if that side is free."""
+    left_free = not _side_blocked(dets, 0.0, 0.35, target)
+    right_free = not _side_blocked(dets, 0.65, 1.0, target)
+    prefer_left = target.cx >= 0.5  # it sits more to the right: pass on the left
+    if prefer_left and left_free or (not prefer_left and not right_free and left_free):
+        return "Move a little to your left to go around it."
+    if right_free:
+        return "Move a little to your right to go around it."
+    return "Slow down and stand still, I will check again."
+
+
+def _a(word):
+    return ("an " if word[:1] in "aeiou" else "a ") + word
+
+
+class Assessor:
+    """Turns the detections of each picture into at most one spoken warning. Keeps a little history:
+    an obstacle has to be seen in two of the last three pictures (one stray box says nothing), and a
+    vehicle counts as coming toward the user when its box grows quickly."""
+
+    def __init__(self):
+        self.recent = deque(maxlen=3)        # per picture: the set of names close and in the path
+        self.vehicles = deque(maxlen=12)     # (time, name, area) of vehicles near the middle
+        self.last = {}                       # name -> (time, level) of its last warning
+
+    def reset(self):
+        self.recent.clear()
+        self.vehicles.clear()
+        self.last.clear()
+
+    def _repeat(self, name, level, now):
+        when, before = self.last.get(name, (0.0, 0))
+        if level > before or now - when >= REPEAT_S:
+            self.last[name] = (now, level)
+            return False
+        return True
+
+    def assess(self, dets, now=None):
+        """Returns (text, kind) for a warning to speak now, or None. kind is "obstacle" or "vehicle"."""
+        now = time.time() if now is None else now
+        dets = [d for d in dets if d.name in OBSTACLES]
+
+        # A vehicle near the middle whose box grew by a third within about a second and a half
+        for d in dets:
+            name = OBSTACLES[d.name]
+            if name in VEHICLES and 0.15 <= d.cx <= 0.85:
+                self.vehicles.append((now, name, d.area))
+        while self.vehicles and now - self.vehicles[0][0] > 1.5:
+            self.vehicles.popleft()
+        for name in {v[1] for v in self.vehicles}:
+            areas = [(t, a) for t, n, a in self.vehicles if n == name]
+            if len(areas) >= 3 and areas[-1][1] >= 0.02 and areas[-1][1] >= 1.33 * min(a for _, a in areas[:-1]) \
+                    and areas[-1][0] - areas[0][0] >= 0.4:
+                if not self._repeat(name + " coming", 1, now):
+                    w = _a(name)
+                    return f"Careful! {w[0].upper() + w[1:]} is coming toward you. Stand still until it passes.", "vehicle"
+
+        close = [d for d in dets if in_path(d) and nearness(d)]
+        self.recent.append({OBSTACLES[d.name] for d in close})
+        if not close:
+            return None
+        # the closest one: the biggest box among the nearest level
+        target = max(close, key=lambda d: (nearness(d), d.area))
+        name = OBSTACLES[target.name]
+        seen = sum(1 for s in self.recent if name in s)
+        level = nearness(target)
+        if seen < 2 and level < 2:
+            return None  # seen once only, and not right in front: wait for the next picture
+        if self._repeat(name, level, now):
+            return None
+        how = way_around(target, dets)
+        lead = "Stop." if level == 2 else "Careful!"
+        return f"{lead} There is {_a(name)} ahead of you. {how}", "obstacle"
+
+
+def clock_words(cx):
+    """Horizontal position of a box -> where to turn: 'on your left', 'a little to your left', 'straight ahead'..."""
+    if cx < 0.2:
+        return "on your left"
+    if cx < 0.4:
+        return "a little to your left"
+    if cx <= 0.6:
+        return "straight ahead"
+    if cx <= 0.8:
+        return "a little to your right"
+    return "on your right"
+
+
+def height_words(d):
+    cy = (d.y1 + d.y2) / 2
+    if cy < 0.3:
+        return "above your chest"
+    if cy > 0.75:
+        return "low down"
+    return ""
+
+
+def steps_words(d):
+    """Rough distance from how much of the picture the box fills (a camera at chest height)."""
+    size = max(d.x2 - d.x1, d.y2 - d.y1)
+    if size >= 0.6:
+        return "within arm's reach"
+    if size >= 0.35:
+        return "about one step away"
+    if size >= 0.2:
+        return "about two steps away"
+    if size >= 0.1:
+        return "about three or four steps away"
+    return "a few steps away"
+
+
+def describe_location(thing, d):
+    """'The chair is a little to your right, about two steps away.'"""
+    parts = [clock_words(d.cx)]
+    height = height_words(d)
+    if height:
+        parts.append(height)
+    parts.append(steps_words(d))
+    return f"The {thing} is " + ", ".join(parts) + "."
+
+
+def findable_classes(target):
+    """Detector classes for something the user asked for, or [] when the detector can't find it."""
+    t = " ".join((target or "").lower().replace("my ", "").replace("the ", "").split())
+    if t in FINDABLE:
+        return FINDABLE[t]
+    for word in reversed(t.split()):  # "plastic chair", "blue water bottle"
+        if word in FINDABLE:
+            return FINDABLE[word]
+    return []
+
+
+class ObstacleWatcher:
+    """Runs the detector on the newest picture of the camera being watched, in its own thread."""
+
+    def __init__(self, on_warning, models_dir, on_state=None):
+        self.on_warning = on_warning      # on_warning(text, kind)
+        self.on_state = on_state or (lambda state: None)
+        self.models_dir = models_dir
+        self.model = None
+        self.state = "off" if ENABLED else "disabled"
+        self.error = ""
+        self.watching = False
+        self.assessor = Assessor()
+        self._frame = None
+        self._last_run = 0.0
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+        self._model_lock = threading.Lock()
+        self._loader = None
+        threading.Thread(target=self._loop, daemon=True, name="argus-obstacles").start()
+
+    # -- model --------------------------------------------------------------
+    def load(self):
+        """Load the detector in the background (once). Safe to call often."""
+        if not ENABLED or self.model is not None or (self._loader and self._loader.is_alive()):
+            return
+        self._loader = threading.Thread(target=self._load, daemon=True, name="argus-obstacles-load")
+        self._loader.start()
+
+    def _load(self):
+        self.state = "loading"
+        self.on_state(self.state)
+        try:
+            from ultralytics import YOLO
+            import torch
+            os.makedirs(self.models_dir, exist_ok=True)
+            path = os.path.join(self.models_dir, MODEL_NAME)
+            here = os.getcwd()
+            try:
+                os.chdir(self.models_dir)  # a first download lands next to the other models
+                model = YOLO(path if os.path.isfile(path) else MODEL_NAME)
+            finally:
+                os.chdir(here)
+            self.device = 0 if torch.cuda.is_available() else "cpu"
+            import numpy as np
+            model.predict(np.zeros((480, 640, 3), np.uint8), device=self.device, verbose=False)  # warm up
+            with self._model_lock:
+                self.model = model
+            self.state = "ready"
+            print(f"[OBSTACLES] Detector ready ({MODEL_NAME} on {'GPU' if self.device == 0 else 'CPU'}).")
+        except ImportError:
+            self.state, self.error = "missing", "the ultralytics package is not installed"
+            print("[OBSTACLES] Fast obstacle warnings are off: install them with  pip install ultralytics")
+        except Exception as exc:
+            self.state, self.error = "error", f"{type(exc).__name__}: {exc}"
+            print(f"[OBSTACLES] Detector could not load ({self.error}); walking guidance uses the model only.")
+        self.on_state(self.state)
+
+    def detect(self, frame):
+        """Detections in one BGR picture (all classes), or [] when the detector isn't ready."""
+        with self._model_lock:
+            model = self.model
+        if model is None or frame is None:
+            return []
+        h, w = frame.shape[:2]
+        result = model.predict(frame, conf=CONF, device=self.device, verbose=False, imgsz=640)[0]
+        names = result.names
+        out = []
+        for (x1, y1, x2, y2), cls, conf in zip(result.boxes.xyxy.tolist(), result.boxes.cls.tolist(),
+                                               result.boxes.conf.tolist()):
+            out.append(Det(names[int(cls)], x1 / w, y1 / h, x2 / w, y2 / h, float(conf)))
+        return out
+
+    def locate(self, frame, target):
+        """(sentence, detection) for something the user asked for, if the detector sees it; else (None, None).
+        Also (None, None) when the detector can't recognise that kind of thing at all."""
+        classes = findable_classes(target)
+        if not classes:
+            return None, None
+        hits = [d for d in self.detect(frame) if d.name in classes]
+        if not hits:
+            return None, None
+        best = max(hits, key=lambda d: (d.conf, d.area))
+        thing = " ".join(target.lower().replace("my ", "your ", 1).split()) or best.name
+        thing = thing[4:] if thing.startswith("the ") else thing
+        return describe_location(thing, best), best
+
+    # -- watching ------------------------------------------------------------
+    def start(self):
+        self.load()
+        if not self.watching:
+            self.assessor.reset()
+        self.watching = True
+
+    def stop(self):
+        self.watching = False
+        with self._lock:
+            self._frame = None
+
+    def push(self, frame):
+        """A new picture from the watched camera (the newest one wins)."""
+        if not self.watching or self.model is None:
+            return
+        with self._lock:
+            self._frame = frame
+        self._wake.set()
+
+    def _loop(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            wait = MIN_INTERVAL_S - (time.time() - self._last_run)
+            if wait > 0:
+                time.sleep(wait)
+            with self._lock:
+                frame, self._frame = self._frame, None
+            if frame is None or not self.watching:
+                continue
+            self._last_run = time.time()
+            try:
+                found = self.assessor.assess(self.detect(frame))
+            except Exception as exc:
+                print(f"[OBSTACLES] Detection failed: {type(exc).__name__}: {exc}")
+                continue
+            if found and self.watching:
+                try:
+                    self.on_warning(*found)
+                except Exception as exc:
+                    print(f"[OBSTACLES] Warning could not be spoken: {exc}")

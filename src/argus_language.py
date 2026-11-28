@@ -1,9 +1,9 @@
 """Reply language for ARGUS: English or Bengali (Bangla).
 
 The vision model, the walking guidance and the voice commands all work in English.
-Bangla is used in Assistive mode (walking guidance) when a device picks Bengali; the other
-modes stay English. Every sentence ARGUS is about to say there is turned into Bangla here,
-just before it is spoken:
+Bangla is the default language of every device and is used in every mode; pressing English
+switches that device to English. Every sentence ARGUS is about to say to a Bangla listener is
+turned into Bangla here, just before it is spoken:
 
     1. fixed sentences (mode names, guidance instructions, error messages) come from
        a hand-written table, so they are instant and always the same,
@@ -12,9 +12,10 @@ just before it is spoken:
        when the PC has internet (fast and accurate), otherwise by NLLB-200, a translation
        model that runs on this PC and is downloaded once.
 
-Bangla questions (typed, or spoken in Assistive mode) are translated to English the same
+Bangla questions (typed or spoken) are translated to English the same
 way, so the model can answer them. Spoken Bangla commands ("থামো", "পথ দেখাও", ...) are
-turned into the English commands by bangla_command().
+turned into the English commands by bangla_command(). "Hey Argus" is found in Bangla and English
+speech in any spelling that sounds like it (find_wake()).
 
 The translation model is downloaded by ARGUS itself into models/<model name>/ (about
 2.5 GB, once, with a progress figure, and it resumes after an interruption). It does
@@ -44,11 +45,11 @@ from collections import OrderedDict
 
 LANGUAGES = {"en": "English", "bn": "Bengali"}
 NATIVE_NAMES = {"en": "English", "bn": "বাংলা"}
-DEFAULT_LANGUAGE = os.getenv("ARGUS_LANGUAGE", "en").lower()
+DEFAULT_LANGUAGE = os.getenv("ARGUS_LANGUAGE", "bn").lower()  # Bangla unless English is chosen
 if DEFAULT_LANGUAGE in ("bangla", "bengali"):
     DEFAULT_LANGUAGE = "bn"
 if DEFAULT_LANGUAGE not in LANGUAGES:
-    DEFAULT_LANGUAGE = "en"
+    DEFAULT_LANGUAGE = "bn"
 
 MODEL_NAME = os.getenv("ARGUS_TRANSLATE_MODEL", "facebook/nllb-200-distilled-600M")
 # auto: Google Translate while it answers (about 0.2 s a sentence, better Bangla), NLLB on this PC otherwise.
@@ -73,10 +74,8 @@ NLLB_FILES = dict(required=["config.json", "tokenizer.json", "tokenizer_config.j
                   weights=["model.safetensors", "pytorch_model.bin"])
 
 BENGALI_CHARS = re.compile("[\u0980-\u09FF]")  # the Bengali Unicode block
-SWITCHED = {"bn": "ঠিক আছে, সহায়ক মোডে এখন থেকে আমি বাংলায় কথা বলব।", "en": "Okay, I will speak English now."}
-# Said in English when Bengali is chosen outside Assistive mode, where ARGUS keeps speaking English.
-SWITCHED_ELSEWHERE = "Okay. I will speak Bangla in Assistive mode."
-BANGLA_MODE = "assistive"  # the one mode that speaks and listens in Bangla
+SWITCHED = {"bn": "ঠিক আছে, এখন থেকে আমি বাংলায় কথা বলব।", "en": "Okay, I will speak English now."}
+SCOPE = "all"  # the chosen language is used in every mode (Screen, Live, Assistive and Sign)
 
 
 def normalize_language(value):
@@ -120,7 +119,7 @@ def parse_language_command(text):
 
 
 # ------------------------------------------------------------------
-# Spoken Bangla commands (Assistive mode listens in Bangla)
+# Spoken Bangla commands (ARGUS listens in Bangla while Bangla is chosen)
 # ------------------------------------------------------------------
 # Speech recognition writes "Hey Argus" in Bangla letters, or keeps "Argus" in English letters.
 ARGUS_BN = ["আর্গাস", "আরগাস", "আর্গুস", "আরগুস", "আর্গোস", "আরগোস", "আর্গস", "আরগস", "আর্গাছ", "আগাস",
@@ -147,6 +146,7 @@ _COMMANDS_BN = {
     "speak english": ["ইংরেজিতে বলো", "ইংরেজিতে বলুন", "ইংরেজিতে কথা বলো", "ইংরেজিতে কথা বলুন", "ইংলিশে বলো",
                       "ইংলিশে বলুন", "ইংলিশে কথা বলো", "ইংলিশে কথা বলুন", "ইংরেজি", "ইংলিশ", "স্পিক ইংলিশ"],
     "speak bengali": ["বাংলায় বলো", "বাংলায় বলুন", "বাংলায় কথা বলো", "বাংলায় কথা বলুন"],
+    "found it": ["পেয়েছি", "পেয়ে গেছি", "খুঁজে পেয়েছি", "খুঁজে পেয়ে গেছি", "হাতে পেয়েছি", "ধরেছি", "পেয়েছি ধন্যবাদ"],
 }
 _PUNCT_BN = re.compile(r"[।॥.,!?;:'\"()\[\]{}\-–—…]+")
 
@@ -162,6 +162,69 @@ _WAKE_FORMS = sorted({f"{pre} {a}" for pre in WAKE_PREFIX_BN for a in ARGUS_BN} 
                      key=len, reverse=True)
 
 
+# "Hey Argus" said to a Bangla recognizer comes back in many spellings (হেই আর্গাস, হে আগাস, আরিগাস, agus,
+# augus...). Each word is written out in rough Latin letters and compared with the sound of "argus", so
+# spellings nobody listed still wake ARGUS. The same rule is in the phone apps (Commands.kt, Commands.swift).
+_BN_LATIN = {
+    "অ": "a", "আ": "a", "ই": "i", "ঈ": "i", "উ": "u", "ঊ": "u", "ঋ": "ri", "এ": "e", "ঐ": "oi", "ও": "o", "ঔ": "ou",
+    "া": "a", "ি": "i", "ী": "i", "ু": "u", "ূ": "u", "ৃ": "ri", "ে": "e", "ৈ": "oi", "ো": "o", "ৌ": "ou",
+    "ক": "k", "খ": "kh", "গ": "g", "ঘ": "gh", "ঙ": "ng", "চ": "c", "ছ": "ch", "জ": "j", "ঝ": "jh", "ঞ": "n",
+    "ট": "t", "ঠ": "th", "ড": "d", "ঢ": "dh", "ণ": "n", "ত": "t", "থ": "th", "দ": "d", "ধ": "dh", "ন": "n",
+    "প": "p", "ফ": "f", "ব": "b", "ভ": "bh", "ম": "m", "য": "j", "র": "r", "ল": "l", "শ": "s", "ষ": "s",
+    "স": "s", "হ": "h", "ড়": "r", "ঢ়": "r", "য়": "y", "ৎ": "t", "ং": "ng", "ঃ": "h",
+}
+_WAKE_PREFIX_LATIN = {"hey", "hei", "he", "hi", "hai", "hay", "hello", "helo", "halo", "hallo", "hailo", "ok", "oke",
+                      "okay", "okey", "oky", "yo", "ohe", "oi", "ei", "ay"}
+# a / o / e (+ u, i) + optional r(+vowel) + g + vowel(s) + s, or "ark" + vowel + s; then maybe t / ke / er / re
+_ARGUS_SOUND = re.compile(r"^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh)(?:t|ke|er|re)?$")
+_ARGUS_EXACT = {"artis", "argis", "ourguess", "areguess", "augustus"}
+
+
+def to_latin(word):
+    """Rough Latin spelling of one word (Bangla letters written out, Latin kept): আর্গাস -> argas."""
+    word = unicodedata.normalize("NFC", word or "").lower()
+    out, i = [], 0
+    while i < len(word):
+        c = word[i]
+        nxt = word[i + 1] if i + 1 < len(word) else ""
+        if c == "\u09cd" and nxt == "য":   # ্য (ya-phala) only colours the vowel: অ্যা -> a
+            i += 2
+            continue
+        if nxt == "\u09bc":                 # nukta: য় ড় ঢ়
+            out.append(_BN_LATIN.get(c + nxt, ""))
+            i += 2
+            continue
+        out.append(_BN_LATIN.get(c, c if "a" <= c <= "z" else ""))
+        i += 1
+    return "".join(out)
+
+
+def _squeeze(text):
+    return re.sub(r"(.)\1+", r"\1", text)
+
+
+def is_argus_word(word):
+    """True for a word that sounds like "Argus" (argus, agus, augus, arigus, agas, আর্গাস, আগাস, ...)."""
+    w = _squeeze(to_latin(word))
+    return bool(w) and (w in _ARGUS_EXACT or bool(_ARGUS_SOUND.match(w)))
+
+
+def find_wake(text):
+    """'হেই আর্গাস, সামনে কী আছে?' -> (True, 'সামনে কী আছে'); 'hey agus what is this' -> (True, 'what is this').
+    The wake word must start the phrase, after at most two words like hey / hi / ok / হেই / এই.
+    Returns (False, text) without a wake word. The rest is lower case without punctuation."""
+    words = normalize_bn(text).split()
+    i = 0
+    while i < len(words) and i < 2 and to_latin(words[i]) in _WAKE_PREFIX_LATIN:
+        i += 1
+    if i < len(words):
+        if is_argus_word(words[i]):
+            return True, " ".join(words[i + 1:])
+        if i + 1 < len(words) and is_argus_word(words[i] + words[i + 1]):  # "ar gus", "আর গাস"
+            return True, " ".join(words[i + 2:])
+    return False, " ".join(words)
+
+
 def bangla_wake(text):
     """'হেই আর্গাস, সামনে কী আছে?' -> (True, 'সামনে কী আছে'). (False, text) without a wake word."""
     t = normalize_bn(text)
@@ -170,7 +233,7 @@ def bangla_wake(text):
             return True, ""
         if t.startswith(wake + " "):
             return True, t[len(wake) + 1:].strip()
-    return False, t
+    return find_wake(t)
 
 
 def bangla_command(text):
@@ -234,6 +297,19 @@ PHRASES_BN = {
     "The road is on your right, keep to the left.": "রাস্তা আপনার ডান দিকে, বাম দিক ঘেঁষে চলুন।",
     "The way ahead looks clear, keep walking.": "সামনের পথ পরিষ্কার, হাঁটতে থাকুন।",
     "Keep walking slowly.": "ধীরে ধীরে হাঁটতে থাকুন।",
+    "Stop.": "থামুন।",
+    # finding things ("where is the door?")
+    "Reach out slowly, it is right in front of you.": "ধীরে ধীরে হাত বাড়ান, এটি ঠিক আপনার সামনে।",
+    "Walk slowly toward it, I will keep telling you.": "ধীরে ধীরে এর দিকে হাঁটুন, আমি বলতে থাকব।",
+    "Turn a little to your left, then walk slowly toward it.": "একটু বাম দিকে ঘুরুন, তারপর ধীরে ধীরে এর দিকে হাঁটুন।",
+    "Turn a little to your right, then walk slowly toward it.": "একটু ডান দিকে ঘুরুন, তারপর ধীরে ধীরে এর দিকে হাঁটুন।",
+    "Turn slowly to your right, and I will tell you when I see it.": "ধীরে ধীরে ডান দিকে ঘুরুন, দেখতে পেলেই আমি বলব।",
+    "Turn slowly back.": "ধীরে ধীরে আগের দিকে ঘুরুন।",
+    "Keep turning slowly.": "ধীরে ধীরে ঘুরতে থাকুন।",
+    "Try another room, or ask me again.": "অন্য ঘরে চেষ্টা করুন, অথবা আমাকে আবার জিজ্ঞাসা করুন।",
+    "Great, you found it.": "চমৎকার, আপনি এটি পেয়ে গেছেন।",
+    "It is too dark for me to see.": "এখানে খুব অন্ধকার, আমি দেখতে পাচ্ছি না।",
+    "Turn on the room light, or say torch on.": "ঘরের লাইট জ্বালান, অথবা বলুন টর্চ জ্বালাও।",
 }
 _PHRASE_KEYS = {" ".join(k.lower().split()): v for k, v in PHRASES_BN.items()}
 
@@ -249,7 +325,181 @@ HAZARDS_BN = {
     "curb": "ফুটপাতের কিনারা", "hole": "গর্ত", "drain": "ড্রেন", "pothole": "গর্ত", "door": "দরজা",
     "barrier": "ব্যারিকেড", "fence": "বেড়া", "bollard": "খুঁটি", "box": "বাক্স", "bin": "ডাস্টবিন",
     "dustbin": "ডাস্টবিন", "railing": "রেলিং", "construction": "নির্মাণকাজ", "ladder": "মই", "bag": "ব্যাগ",
+    # the fast obstacle detector's words (argus_obstacles.py)
+    "sofa": "সোফা", "bed": "খাট", "plant pot": "টবের গাছ", "toilet": "টয়লেট", "fridge": "ফ্রিজ",
+    "suitcase": "স্যুটকেস", "sheep": "ভেড়া", "oven": "ওভেন",
 }
+
+# Things people look for at home ("where is the fan switch?"), for the finder's sentences.
+FIND_BN = {
+    "door": "দরজা", "window": "জানালা", "fan": "ফ্যান", "fan switch": "ফ্যানের সুইচ", "light switch": "লাইটের সুইচ",
+    "switch": "সুইচ", "switches": "সুইচ", "switch board": "সুইচবোর্ড", "switchboard": "সুইচবোর্ড", "light": "লাইট",
+    "glass": "গ্লাস", "glass of water": "পানির গ্লাস", "water": "পানি", "water bottle": "পানির বোতল",
+    "bottle": "বোতল", "jug": "জগ", "cup": "কাপ", "mug": "মগ", "plate": "প্লেট", "bowl": "বাটি", "spoon": "চামচ",
+    "chair": "চেয়ার", "table": "টেবিল", "desk": "টেবিল", "bed": "খাট", "sofa": "সোফা", "couch": "সোফা",
+    "phone": "ফোন", "mobile": "মোবাইল", "mobile phone": "মোবাইল ফোন", "remote": "রিমোট", "tv remote": "টিভির রিমোট",
+    "tv": "টিভি", "television": "টিভি", "fridge": "ফ্রিজ", "refrigerator": "ফ্রিজ", "sink": "বেসিন", "basin": "বেসিন",
+    "toilet": "টয়লেট", "bathroom": "বাথরুম", "kitchen": "রান্নাঘর", "stairs": "সিঁড়ি", "staircase": "সিঁড়ি",
+    "medicine": "ওষুধ", "medicine box": "ওষুধের বাক্স", "book": "বই", "bag": "ব্যাগ", "shoes": "জুতা",
+    "slippers": "স্যান্ডেল", "sandals": "স্যান্ডেল", "key": "চাবি", "keys": "চাবি", "wallet": "মানিব্যাগ",
+    "clock": "ঘড়ি", "wardrobe": "আলমারি", "almirah": "আলমারি", "cupboard": "আলমারি", "shelf": "তাক",
+    "person": "মানুষ", "laptop": "ল্যাপটপ", "computer": "কম্পিউটার", "charger": "চার্জার", "socket": "সকেট",
+    "plug": "প্লাগ", "pillow": "বালিশ", "towel": "তোয়ালে", "bucket": "বালতি", "tap": "কল", "glasses": "চশমা",
+}
+# Extra Bangla words for the same things, as people say them at home.
+_FIND_EXTRA_BN = {
+    "জানলা": "window", "দরজাটা": "door", "দরজার": "door", "পাখা": "fan", "পাখার সুইচ": "fan switch",
+    "বাতি": "light", "বাতির সুইচ": "light switch", "আলো": "light", "আলোর সুইচ": "light switch",
+    "লাইটের সুইচ": "light switch", "পানি গ্লাস": "glass of water", "জলের গ্লাস": "glass of water",
+    "এক গ্লাস পানি": "glass of water", "পানির জগ": "jug", "চেয়ারটা": "chair", "খাটটা": "bed",
+    "বিছানা": "bed", "মোবাইলটা": "phone", "ফোনটা": "phone", "চশমাটা": "glasses", "ঔষধ": "medicine",
+    "ঔষধের বাক্স": "medicine box", "টয়লেটের দরজা": "door", "বাথরুমের দরজা": "door", "রান্নাঘরের দরজা": "door",
+    "সুইচবোর্ড": "switchboard", "সুইচ বোর্ড": "switchboard", "পানির কল": "tap", "ফ্রিজটা": "fridge",
+}
+_FIND_DIR_BN = {"on your left": "আপনার বাম দিকে", "a little to your left": "আপনার একটু বাম দিকে",
+                "straight ahead": "আপনার ঠিক সামনে", "a little to your right": "আপনার একটু ডান দিকে",
+                "on your right": "আপনার ডান দিকে"}
+_FIND_HEIGHT_BN = {"on the floor": "মেঝেতে", "at knee height": "হাঁটুর উচ্চতায়", "at waist height": "কোমরের উচ্চতায়",
+                   "at chest height": "বুকের উচ্চতায়", "at head height": "মাথার উচ্চতায়",
+                   "above your head": "মাথার উপরে", "on the ceiling": "ছাদে", "above your chest": "বুকের উপরে",
+                   "low down": "নিচের দিকে"}
+_FIND_DIST_BN = {"within arm's reach": "হাতের নাগালে", "about one step away": "প্রায় এক কদম দূরে",
+                 "about three or four steps away": "প্রায় তিন-চার কদম দূরে", "a few steps away": "কয়েক কদম দূরে"}
+_STEP_NUMBERS_BN = {"two": "দুই", "three": "তিন", "four": "চার", "five": "পাঁচ", "six": "ছয়", "seven": "সাত",
+                    "eight": "আট", "nine": "নয়", "ten": "দশ"}
+_FIND_IS = re.compile(r"^the (.+?) is ((?:on your|a little to your) (?:left|right)|straight ahead)"
+                      r"((?:, [^,]+?)*)\.$", re.IGNORECASE)
+_CANT_SEE = re.compile(r"^I (?:still )?can't see the (.+?)(?: yet)?\.$", re.IGNORECASE)
+_LOST = re.compile(r"^I lost sight of the (.+?)\.$", re.IGNORECASE)
+_NOT_FOUND = re.compile(r"^I couldn't find the (.+?) here\.$", re.IGNORECASE)
+_NEXT_TO = re.compile(r"^It is next to the (.+?)\.$", re.IGNORECASE)
+_BN_VOWEL_END = tuple("অআইঈউঊএওািীুূেৈোৌ")
+
+
+def _of_bn(thing):
+    """'দরজা' -> 'দরজার', 'টেবিল' -> 'টেবিলের' (Bangla 'of')."""
+    return thing + ("র" if thing.endswith(_BN_VOWEL_END) else "ের")
+
+
+def _thing_bn(thing):
+    """'fan switch' -> 'ফ্যানের সুইচ' (from the list, else the translation model when it is ready)."""
+    key = " ".join(thing.lower().split())
+    key = key[5:] if key.startswith("your ") else key
+    if key in FIND_BN:
+        return FIND_BN[key]
+    if key in HAZARDS_BN:
+        return HAZARDS_BN[key]
+    if translator.ready:
+        try:
+            return translator.translate(key, "en", "bn").strip(" ।.")
+        except Exception:
+            return None
+    return None
+
+
+_FIND_REVERSE = None
+_ASK_WHERE_BN = re.compile(r"^(?:আমার |আমাদের )?(.+?) (?:কোথায়|কোথায় আছে|কই|কোন দিকে|কোনদিকে|কোন দিকে আছে)(?: বলো| বলুন)?$")
+_ASK_FIND_BN = re.compile(r"^(?:আমার |আমাদের )?(.+?) (?:খুঁজে দাও|খুঁজে দিন|খুঁজে দেবে|খুঁজে দেবেন|খুঁজে বের করো|"
+                          r"খুঁজে বের করুন|খুঁজতে সাহায্য করো|খুঁজতে সাহায্য করুন|খোঁজো|খুঁজো)$")
+_ASK_TAKE_BN = re.compile(r"^(?:আমাকে )?(.+?) (?:কাছে|দিকে) (?:নিয়ে চলো|নিয়ে চলুন|নিয়ে যাও|নিয়ে যান|যেতে সাহায্য করো)$")
+
+
+# The blind user's everyday questions in Bangla -> a fixed English question, so they work the same
+# with or without internet and never depend on how a translation happens to word them.
+_MONEY_BN = re.compile(r"(টাকা|নোট|পয়সা)")
+_MEDICINE_BN = re.compile(r"(ওষুধ|ঔষধ|ট্যাবলেট|সিরাপ|ক্যাপসুল)")
+_READ_BN = re.compile(r"(পড়ো|পড়ুন|পড়ে শোনাও|পড়ে শোনান|পড়ে দাও|পড়ে দিন|কী লেখা|কি লেখা|লেখাটা)")
+_MED_EXPIRY_BN = re.compile(r"(মেয়াদ|এক্সপায়ার|ডেট)")
+_MED_DOSE_BN = re.compile(r"(কতবার|কয়বার|কখন খাব|কখন খাবো|কয়টা খাব|কয়টা খাবো|ডোজ|কীভাবে খাব|কিভাবে খাব)")
+_LOOK_EN = {"আমি কী দেখছি": "What am I looking at?", "আমি কি দেখছি": "What am I looking at?",
+            "আমার সামনে কী আছে": "What is in front of me?", "আমার সামনে কি আছে": "What is in front of me?",
+            "সামনে কী আছে": "What is in front of me?", "সামনে কি আছে": "What is in front of me?",
+            "এখানে কী আছে": "What is around me?", "এখানে কি আছে": "What is around me?",
+            "আমি কোথায়": "Where am I?", "আমি কোথায় আছি": "Where am I?", "এটা কী": "What is this?", "এটা কি": "What is this?"}
+
+
+def bangla_intent(text):
+    """'এটা কত টাকা?' -> 'How much money is this?'; 'এই ওষুধের মেয়াদ কবে?' -> 'When does this medicine
+    expire?'; 'এটা পড়ো' -> 'Read this.'; 'আমার সামনে কী আছে?' -> 'What is in front of me?'. Else None."""
+    _, t = bangla_wake(text)
+    if not t:
+        return None
+    if _MEDICINE_BN.search(t):
+        if _MED_EXPIRY_BN.search(t):
+            return "When does this medicine expire?"
+        if _MED_DOSE_BN.search(t):
+            return "What is this medicine and how much should I take?"
+        return "What is this medicine?"
+    if _MONEY_BN.search(t):
+        return "How much money is this?"
+    if _READ_BN.search(t):
+        return "Read this."
+    return _LOOK_EN.get(t)
+
+
+def bangla_find(text):
+    """'দরজা কোথায়?' / 'ফ্যানের সুইচটা কোথায়' / 'আমার চশমা খুঁজে দাও' -> 'door' / 'fan switch' / 'glasses'.
+    Only for things in the list, so it works without internet and without the translation model."""
+    global _FIND_REVERSE
+    if _FIND_REVERSE is None:
+        rev = {}
+        for en, bn in FIND_BN.items():
+            rev.setdefault(normalize_bn(bn), en)
+        for bn, en in _FIND_EXTRA_BN.items():
+            rev.setdefault(normalize_bn(bn), en)
+        _FIND_REVERSE = rev
+    _, t = bangla_wake(text)
+    for word in _POLITE_BN:
+        t = t.replace(word + " ", "") if t.startswith(word + " ") else t
+    for pattern, possessive in ((_ASK_WHERE_BN, False), (_ASK_FIND_BN, False), (_ASK_TAKE_BN, True)):
+        m = pattern.match(t)
+        if not m:
+            continue
+        thing = m.group(1).strip()
+        forms = [thing]
+        for ending in ("টাকে", "টিকে", "টার", "টির", "টা", "টি", "গুলো"):
+            if thing.endswith(ending):
+                forms.append(thing[: -len(ending)])
+        if possessive:  # "দরজার কাছে" -> দরজা, "টেবিলের কাছে" -> টেবিল
+            forms += [f[:-2] for f in list(forms) if f.endswith("ের")] + [f[:-1] for f in list(forms) if f.endswith("র")]
+        for form in forms:
+            if form in _FIND_REVERSE:
+                return _FIND_REVERSE[form]
+        return None
+    return None
+
+
+def _find_bn(sentence):
+    """The finder's own sentences in Bangla, without the translation model for known things."""
+    m = _FIND_IS.match(sentence)
+    if m:
+        thing = _thing_bn(m.group(1))
+        if not thing:
+            return None
+        parts = [_FIND_DIR_BN[m.group(2).lower()]]
+        for extra in [p.strip() for p in m.group(3).split(",") if p.strip()]:
+            low = extra.lower()
+            if low in _FIND_HEIGHT_BN:
+                parts.append(_FIND_HEIGHT_BN[low])
+            elif low in _FIND_DIST_BN:
+                parts.append(_FIND_DIST_BN[low])
+            else:
+                n = re.match(r"about (\w+) steps away$", low)
+                if not n or n.group(1) not in _STEP_NUMBERS_BN:
+                    return None
+                parts.append(f"প্রায় {_STEP_NUMBERS_BN[n.group(1)]} কদম দূরে")
+        return f"{thing} " + ", ".join(parts) + "।"
+    m = _NEXT_TO.match(sentence)
+    if m:
+        thing = _thing_bn(m.group(1))
+        return f"এটি {_of_bn(thing)} পাশে।" if thing else None
+    for pattern, template in ((_CANT_SEE, "আমি এখনো {} দেখতে পাচ্ছি না।"), (_LOST, "আমি {} আর দেখতে পাচ্ছি না।"),
+                              (_NOT_FOUND, "আমি এখানে {} খুঁজে পাইনি।")):
+        m = pattern.match(sentence)
+        if m:
+            thing = _thing_bn(m.group(1))
+            return template.format(thing) if thing else None
+    return None
 _PLURALS = {"buses": "bus", "lorries": "lorry", "benches": "bench", "shelves": "shelf", "boxes": "box"}
 _THERE_IS = re.compile(r"^there is (?:(a|an) )?(.+?) ahead of you[.!]?$", re.IGNORECASE)
 _COMING = re.compile(r"^(?:(a|an) )?(.+?) is coming toward you[.!]?$", re.IGNORECASE)
@@ -280,7 +530,7 @@ def _fixed_bn(sentence):
         thing = _hazard_bn(m.group(1), m.group(2))
         if thing:
             return f"{thing} আপনার দিকে আসছে।"
-    return None
+    return _find_bn(sentence.strip())
 
 
 _SENTENCE_SPLIT = re.compile("(?<=[.!?\u0964])" + r"""["')\]]*\s+""")  # \u0964 is the Bangla full stop

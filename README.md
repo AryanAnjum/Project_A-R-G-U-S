@@ -23,7 +23,7 @@ Developed and measured on an RTX 5060 Ti (16 GB) under Windows.
 | --- | --- | --- |
 | **Screen** | This PC's screen (DXCam, MSS fallback). On a phone: that phone's own screen, never its camera | Casual copilot for whatever is on screen |
 | **Live** | The chosen camera: PC webcam, head-mount camera or phone camera | Conversational companion |
-| **Assistive** | Camera | Acts as the eyes of a blind user: walking guidance with directions and distances, a hands-free **Guide** mode, medicine label reader (name, strength, dose, expiry), hazard beep, Bangladeshi Taka reader |
+| **Assistive** | Camera | Acts as the eyes of a blind user: walking guidance with directions and distances, fast obstacle warnings, "where is the door?" finding at home, a hands-free **Guide** mode, medicine label reader (name, strength, dose, expiry), hazard beep, Bangladeshi Taka reader |
 | **Sign** | Camera | Translates continuous sign language into text and speech. German Sign Language (DGS) and Bangla Sign Language (BdSL) |
 
 **OCR on demand.** Everyday questions use a 1024 px image so they answer quickly. When you
@@ -79,6 +79,11 @@ ARGUS_venv\Scripts\activate
 pip install torch --index-url https://download.pytorch.org/whl/cu128   # RTX 50-series needs CUDA 12.8 builds
 pip install -r requirements.txt
 ```
+
+Optional, for fast obstacle warnings while walking guidance runs: `python install_obstacles.py`
+(see *Blind guide* below).
+
+**Linux** (Ubuntu and others): `bash setup_linux.sh` once, then `./run_argus.sh`. See [LINUX.md](LINUX.md), which also covers using the phone apps from another network with Tailscale.
 
 Put the fine-tune at `argus_phased_adapters/part_5_adapter` (or set `ARGUS_ADAPTER_PATH`), then:
 
@@ -136,25 +141,23 @@ to another camera: if the chosen one has no picture, ARGUS says which camera to 
 asks for permission; on iPhone pick **ARGUS Screen** and press Start Broadcast), then open any app
 and ask "Hey Argus, what's on my screen?".
 
-### Language: English or Bengali
+### Language: Bangla by default, English with one button
 
-ARGUS can speak, answer and listen in **English** or **Bengali (বাংলা)** in **Assistive mode**:
-walking guidance, answers, medicine and money reading, and its own messages. Screen, Live and Sign
-mode always speak English, also with Bengali chosen (and walking guidance stays Bangla even when it
-was started from another mode).
+ARGUS speaks, answers and listens in **Bangla (বাংলা) by default**, in every mode: Screen, Live,
+Assistive (walking guidance, medicine and money reading) and Sign, and its own messages too.
+Press **English** to switch that device fully to English (speaking, answers and listening).
 
 | Where | How to switch |
 | --- | --- |
-| PC app | **English / বাংলা** buttons at the top right |
-| Phone app (Android, iPhone) | the **EN / বাং** chip at the top, or Settings → Language |
-| By voice or typing | *"Argus, speak Bengali"* / *"speak English"* |
+| PC app | **বাংলা / English** buttons at the top right |
+| Phone app (Android, iPhone) | the **বাং / EN** buttons at the top, or Settings → Language |
+| By voice or typing | *"Argus, speak English"* / *"বাংলায় বলো"* |
 
 Each phone has its own language, and the PC app has its own, so one can be Bengali while the other
 stays English. The choice is remembered.
 
 How it works (`src/argus_language.py`): the vision model and the guidance rules keep working in
-English. Just before a sentence is spoken to a Bengali listener in Assistive mode it is turned into
-Bangla:
+English. Just before a sentence is spoken to a Bangla listener it is turned into Bangla:
 
 1. fixed sentences (mode names, guidance instructions such as "move a little to your left", error
    messages) come from a hand-written table, and obstacle warnings ("Careful! There is a car ahead
@@ -189,23 +192,36 @@ chosen; it sounds more robotic and is slower). Set `ARGUS_TTS_BN=mms` to always 
 The black window shows which voice spoke and how long it took (`[TTS] Bangla voice: online, 640 ms`).
 If it keeps saying *offline* on a PC with internet, update the online voice: `pip install -U edge-tts`.
 
-**Sign mode** speaks English: Bangla signs are shown in Bangla and spoken in English, as before.
+**Sign mode** speaks the listener's language: Bangla signs are spoken as they are, German signs are
+translated into Bangla (or English, with English chosen).
 
-**Speaking Bangla.** In Assistive mode with Bengali chosen, ARGUS also understands spoken Bangla:
+**Speaking Bangla.** With Bangla chosen (the default), ARGUS understands spoken Bangla in every mode:
 
 | Say | What happens |
 | --- | --- |
-| *"হেই আর্গাস"* (or *"Hey Argus"*) and a question in Bangla | the question is translated to English for the model, the answer is spoken in Bangla |
+| *"Hey Argus"* / *"হেই আর্গাস"* and a question in Bangla | the question is translated to English for the model, the answer is spoken in Bangla |
 | *"পথ দেখাও"* / *"আমাকে গাইড করো"* | walking guidance starts |
 | *"গাইড বন্ধ করো"* / *"আমি পৌঁছে গেছি"* | walking guidance stops |
+| *"দরজা কোথায়?"* / *"ফ্যানের সুইচটা কোথায়?"* | finds it and guides the user to it (see *Blind guide*) |
+| *"পেয়েছি"* | stops looking for it |
 | *"থামো"* / *"চুপ করো"* | ARGUS stops talking |
 | *"আবার বলো"* | ARGUS repeats the last thing it said |
 | *"বিদায়"* | ARGUS goes to sleep |
 | *"ইংরেজিতে কথা বলো"* | back to English |
 
+**"Hey Argus" while listening in Bangla.** A Bangla speech recognizer writes "Hey Argus" in many
+ways (হেই আর্গাস, হে আগাস, আরিগাস, agus, augus, agas...). ARGUS writes each word out in Latin
+letters and checks whether it *sounds* like "argus" (a/o/e, maybe r, g, a vowel, s), so any of these
+wake it: *Hey Argus, Hey Agus, Augus, Arigus, Agas, Argos, Arkus, August*. The wake word has to start
+the phrase (after "hey", "hi", "ok", "হেই", "এই"...), so an "Argus" in the middle of a sentence, or
+similar Bangla words like আকাশ, do not wake it. The PC and both phone apps use the same rule
+(`find_wake` in `src/argus_language.py`, `Commands.findWake` in the apps).
+
 The English commands keep working too. On the PC microphone the Bangla is recognized online with
 Google's speech recognition (the same service the SpeechRecognition library already uses), next to
-Whisper, which still listens for "Hey Argus" and the English commands. Without internet the PC
+Whisper, which still listens for "Hey Argus" and the English commands. When ARGUS is asleep and
+Whisper hears only "Hey ..." it could not place (for example "Hey, I guess" for "হে আগাস"), the
+short phrase is also checked with the Bangla recognizer. Without internet the PC
 microphone understands English only and says so. The phones use their own Bangla speech recognition
 (Android: Google, `bn-BD`; iPhone: Apple's, when the iPhone has Bangla). Set `ARGUS_BANGLA_STT=off`
 to keep the PC microphone English-only. Typed Bangla questions work in every mode.
@@ -216,6 +232,53 @@ interrupt it, so it does not answer its own voice; wait for it to finish, or use
 **First run needs internet once.** It downloads Qwen2-VL, Whisper, the Piper voices and the
 MediaPipe holistic model. After that everything runs offline. The Piper voices go to
 `models/piper/`, and you can copy the `.onnx` and `.onnx.json` files there by hand instead.
+
+### Blind guide (Assistive mode)
+
+Made to be used by a blind person with the phone hanging on the chest (back camera looking ahead)
+and earphones. Everything works by voice, in Bangla or English.
+
+**Walking guidance** (*"guide me"*, *"পথ দেখাও"*) has two layers:
+
+1. **Fast obstacle warnings** (`src/argus_obstacles.py`). A small object detector (YOLO11s, COCO
+   classes) checks every camera picture, about 5 times a second, about 10 ms each on the GPU. It
+   warns only about things that are close *and* in the walking path (chairs, tables, sofas, beds,
+   benches, plant pots, bicycles, motorbikes, cars, buses, dogs, cats, cows, goats...), and only after
+   seeing them in two pictures in a row: *"Careful! There is a chair ahead of you. Move a little to
+   your left to go around it."* It picks the side that is free; when both sides are blocked it says
+   *"Slow down and stand still"*, and *"Stop."* when the thing is very close. A car, bus or motorbike
+   that grows quickly in the picture is coming closer: *"Careful! A car is coming toward you. Stand
+   still until it passes."* People are never warned about (they see the user and make way).
+2. **The vision-language model** every 2.5 s, for what the detector does not know: walls, stairs,
+   steps, doors, poles, holes, kerbs. It says left / ahead / right and stays quiet while the path is clear.
+
+The user can ask anything at the same time (*"what colour is the car?"*, *"what kind of dog is it?"*,
+*"what am I looking at?"*): questions go first, guidance waits. While the phone is still speaking an
+answer, calm guidance updates wait too; only warnings interrupt. Without the detector (not installed,
+or `ARGUS_OBSTACLES=0`) guidance still works with the vision model alone, just slower to warn.
+Install it once: on Linux `setup_linux.sh` does it; on Windows run `python install_obstacles.py`
+(a plain `pip install ultralytics` can replace the CUDA PyTorch with a slow CPU one). The weights
+(`yolo11s.pt`, about 20 MB) download into `models/` the first time guidance starts.
+
+**Finding things at home.** *"Where is the door?"*, *"where is the fan switch?"*, *"find my glass of
+water"*, *"take me to the window"*, or in Bangla *"দরজা কোথায়?"*, *"ফ্যানের সুইচটা কোথায়?"*, *"আমার চশমা
+খুঁজে দাও"*, *"আমাকে জানলার কাছে নিয়ে চলো"*. ARGUS answers with the direction, the height, the distance
+in steps and what it is next to: *"The fan switch is a little to your right, at chest height, about
+three steps away. It is next to the door. Turn a little to your right, then walk slowly toward it."*
+If it is not in view: *"Turn slowly to your right, and I will tell you when I see it."* Then it keeps
+telling the user every 2 seconds while they turn or walk, until the thing is within arm's reach
+(*"Reach out slowly, it is right in front of you."*), the user says *"found it"* / *"পেয়েছি"* or
+*"stop guiding"*, or a minute passes. Started during walking guidance, guidance carries on afterwards.
+Chairs, cups, bottles, phones, beds, sofas, tables, TVs, laptops, sinks and fridges are located by
+the detector (fast and exact); doors, windows, switches and everything else by the vision model.
+Common household things in Bangla work offline; anything else is translated online.
+
+**Lights off.** Blind users often leave the lights off. When the picture is nearly black, ARGUS says
+*"It is too dark for me to see. Turn on the room light, or say torch on."* instead of guessing, and
+the phone apps turn on the phone's torch with *"torch on"* / *"টর্চ জ্বালাও"*.
+
+Also in Assistive mode: medicine labels (*"what is this medicine?"*, *"এটা কী ওষুধ?"*), money
+(*"how much money is this?"*, *"এটা কত টাকা?"*) and reading (*"read this"*, *"এটা পড়ো"*).
 
 ### Share it as a Windows installer
 
@@ -279,6 +342,10 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_MAX_NEW_TOKENS` | `384` | Longest reply (`ARGUS_OCR_MAX_NEW_TOKENS` = 448 for reading) |
 | `ARGUS_TTS_RATE` / `ARGUS_ASSIST_TTS_RATE` | `+0%` | Voice speed, e.g. `-10%` slower, `+10%` faster |
 | `ARGUS_GUIDE_INTERVAL` | `2.5` | Seconds between walking-guidance updates |
+| `ARGUS_OBSTACLES` | `1` | Fast obstacle warnings while guiding (needs ultralytics, see *Blind guide*); `0` = off |
+| `ARGUS_OBSTACLE_MODEL` / `ARGUS_OBSTACLE_CONF` | `yolo11s.pt` / `0.45` | Detector weights (downloaded into `models/`) and minimum confidence |
+| `ARGUS_DARK_LEVEL` | `25` | Average picture brightness (0-255) below which ARGUS says it is too dark to see instead of guessing; `0` = off |
+| `ARGUS_FIND_INTERVAL` / `ARGUS_FIND_TIMEOUT` | `2.0` / `60` | Seconds between "where is the..." updates, and how long ARGUS keeps looking |
 | `ARGUS_BARGE_IN` | `all` | While ARGUS talks: `all` = a new question interrupts it, `stop` = only "stop" / "goodbye" do |
 | `ARGUS_ECHO_GUARD` | `0` | Seconds to wait after ARGUS stops before listening. Keep 0 with earphones; try 0.5-0.8 with loudspeakers |
 | `ARGUS_TTS` | `piper` | `piper` (offline) or `edge` (online Microsoft voices) |
@@ -292,9 +359,9 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_HEAD_CAMERA` | `auto` | Which PC camera is the head-mount camera: `auto`, a number (`0`, `1`) or part of its name (`rapoo`). The PC app's menu overrides it |
 | `ARGUS_HEAD_FPS` | `15` | Head-mount pictures per second handed to ARGUS |
 | `ARGUS_HEAD_WIDTH` / `ARGUS_HEAD_HEIGHT` | `1920` / `1080` | Head-mount capture size (1080p keeps reading sharp) |
-| `ARGUS_LANGUAGE` | `en` | Language a device starts with: `en` or `bn`. The apps' own choice overrides it |
+| `ARGUS_LANGUAGE` | `bn` | Language a device starts with: `bn` (Bangla) or `en`. The English / বাংলা buttons override it |
 | `ARGUS_TRANSLATE` | `auto` | `auto` (Google Translate online, NLLB on this PC when offline), `online`, or `offline` (never send text online) |
-| `ARGUS_BANGLA_STT` | `bn-BD` | Language the PC microphone recognizes in Assistive mode with Bengali (Google, online); `off` keeps it English-only |
+| `ARGUS_BANGLA_STT` | `bn-BD` | Language the PC microphone recognizes with Bangla chosen (Google, online); `off` keeps it English-only |
 | `ARGUS_TRANSLATE_MODEL` | `facebook/nllb-200-distilled-600M` | Offline translation model for Bengali: a Hugging Face id (downloaded into `models/`) or a folder that already holds the model. `facebook/nllb-200-distilled-1.3B` translates better and needs about twice the VRAM |
 | `ARGUS_TRANSLATE_DEVICE` | `auto` | `auto` (GPU when it has 1.8 GB free, else the processor), `cuda` or `cpu` (slower, frees VRAM) |
 | `ARGUS_TRANSLATE_BEAMS` | `2` | Translation beam size; `1` is fastest |
@@ -314,6 +381,8 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
   Add *"and turn on guide mode"* for walking guidance, or say *"Bangla sign mode"* / *"German sign mode"*.
 - *"Speak Bengali"* / *"speak English"* (also *"switch language to Bengali"*) changes the language ARGUS speaks.
 - *"Say that again"* (or *"repeat that"*, *"what did you say"*) repeats the last reply.
+- *"Where is the door?"*, *"find my cup"*, *"take me to the window"* finds it and guides you to it;
+  *"found it"* stops looking.
 - *"Okay stop"* interrupts (and ends guidance). *"Goodbye"* puts it back to sleep.
 
 ## Repository layout
@@ -323,6 +392,7 @@ src/allnew.py        server: models, mic, WebSocket API, modes
 src/argus_slt.py     live sign language sessions (MediaPipe -> ARGUS-SLT)
 src/argus_tts.py     Piper / edge-tts voices, Bangla voice (edge-tts online, MMS offline)
 src/argus_language.py  English / Bengali: fixed Bangla sentences, online and NLLB translation, Bangla commands
+src/argus_obstacles.py fast obstacle warnings and object locations for the blind guide (YOLO)
 src/argus_connect.py Connect phone: PC address, QR code, network discovery
 src/argus_cameras.py head-mount camera (USB webcam on the PC) shared with the phones
 src/slt_test_video.py  run sign videos through the live pipeline, prints captions + confidence
