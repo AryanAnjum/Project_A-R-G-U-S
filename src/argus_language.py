@@ -175,8 +175,11 @@ _BN_LATIN = {
 }
 _WAKE_PREFIX_LATIN = {"hey", "hei", "he", "hi", "hai", "hay", "hello", "helo", "halo", "hallo", "hailo", "ok", "oke",
                       "okay", "okey", "oky", "yo", "ohe", "oi", "ei", "ay"}
-# a / o / e (+ u, i) + optional r(+vowel) + g + vowel(s) + s, or "ark" + vowel + s; then maybe t / ke / er / re
-_ARGUS_SOUND = re.compile(r"^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh)(?:t|ke|er|re)?$")
+# a / o / e (+ u, i) + optional r(+vowel) + g + vowel(s) + s, or "ark" + vowel + s; then maybe t / ke / er / re.
+# The s may come out as ch / j / z: Google's Bangla recognizer writes "Hey Argus" as হেয়ার গাছ ("hair tree").
+_ARGUS_SOUND = re.compile(r"^(?:[aoe][ui]?(?:r[aoui]?)?g|[aoe]rk)[aoui]{1,2}(?:s|sh|ch|c|j|z)(?:t|ke|er|re)?$")
+# "hey" glued to the start of "argus": হেয়ার গাছ -> heyar + gach -> hey + argach
+_GLUED_PREFIXES = ("hey", "hei", "hay", "hai", "he", "hi", "ei")
 _ARGUS_EXACT = {"artis", "argis", "ourguess", "areguess", "augustus"}
 
 
@@ -203,10 +206,14 @@ def _squeeze(text):
     return re.sub(r"(.)\1+", r"\1", text)
 
 
-def is_argus_word(word):
-    """True for a word that sounds like "Argus" (argus, agus, augus, arigus, agas, আর্গাস, আগাস, ...)."""
-    w = _squeeze(to_latin(word))
+def _argus_latin(latin):
+    w = _squeeze(latin)
     return bool(w) and (w in _ARGUS_EXACT or bool(_ARGUS_SOUND.match(w)))
+
+
+def is_argus_word(word):
+    """True for a word that sounds like "Argus" (argus, agus, augus, arigus, agas, আর্গাস, আগাস, গাছ-ending...)."""
+    return _argus_latin(to_latin(word))
 
 
 def find_wake(text):
@@ -222,6 +229,15 @@ def find_wake(text):
             return True, " ".join(words[i + 1:])
         if i + 1 < len(words) and is_argus_word(words[i] + words[i + 1]):  # "ar gus", "আর গাস"
             return True, " ".join(words[i + 2:])
+        if i == 0:  # "hey" and the start of "argus" heard as one word: হেয়ার গাছ (heyar gach), heyargas
+            first = to_latin(words[0])
+            for p in _GLUED_PREFIXES:
+                if first.startswith(p) and len(first) > len(p):
+                    rest = first[len(p):]
+                    if _argus_latin(rest):
+                        return True, " ".join(words[1:])
+                    if len(words) > 1 and _argus_latin(rest + to_latin(words[1])):
+                        return True, " ".join(words[2:])
     return False, " ".join(words)
 
 
@@ -236,16 +252,119 @@ def bangla_wake(text):
     return find_wake(t)
 
 
+# Switching modes in Bangla: "লাইভ মোডে যাও", "সাইন মোড চালু করো", "বাংলা সাইন মোড", "সহায়ক মোডে চলো".
+_MODE_STEMS_BN = [("sign", ("সাইন", "ইশারা", "সাংকেতিক")), ("live", ("লাইভ",)), ("screen", ("স্ক্রিন", "স্ক্রীন")),
+                  ("assistive", ("অ্যাসিস্ট", "এসিস্ট", "অ্যাসিস্টেন্ট", "সহায়ক", "সহায়ক", "সাহায্যকারী", "ব্লাইন্ড"))]
+_MODE_WORDS_BN = {"মোড", "মোডে", "মোডটা", "মোডটি", "মুড", "মুডে", "মোডেতে"}
+_SWITCH_WORDS_BN = {"যাও", "যান", "চলো", "চলুন", "চল", "চালু", "করো", "করুন", "কর", "দাও", "দিন", "খোলো", "খুলুন",
+                    "অন", "নাও", "নিন", "চেঞ্জ", "সুইচ", "পরিবর্তন", "বদলাও", "বদলান", "টু", "ওপেন", "স্টার্ট", "শুরু",
+                    "ব্যবহার", "নিয়ে", "নিয়ে", "আমাকে", "এখন", "প্লিজ", "একটু", "ভাষা", "ল্যাঙ্গুয়েজ", "এ", "তে", "এর", "কে",
+                    "দয়া", "দয়া", "করে"}
+_SIGN_LANG_BN = {"বাংলা": "bangla", "বাংলায়": "bangla", "বাংলায়": "bangla", "জার্মান": "german"}
+
+
+def bangla_mode_command(t):
+    """'লাইভ মোডে যাও' -> 'live mode'; 'বাংলা সাইন মোড চালু করো' -> 'bangla sign mode'; else None."""
+    words = normalize_bn(t).split()
+    mode, lang, said_mode, extra = None, "", False, 0
+    for w in words:
+        hit = next((m for m, stems in _MODE_STEMS_BN if any(w.startswith(s) for s in stems)), None)
+        if hit:
+            if mode and hit != mode:
+                return None
+            mode = hit
+        elif w in _MODE_WORDS_BN:
+            said_mode = True
+        elif w in _SIGN_LANG_BN:
+            lang = _SIGN_LANG_BN[w]
+        elif w not in _SWITCH_WORDS_BN:
+            extra += 1
+    if not mode or extra > 1 or not (said_mode or len(words) > 1):
+        return None
+    return f"{lang} sign mode" if mode == "sign" and lang else f"{mode} mode"
+
+
+# English said to the Bangla recognizer comes back in Bangla letters ("চেঞ্জ টু লাইভ মোড"). When every word is
+# one of these, the English is put back together, so English commands work while Bangla is chosen.
+_ENGLISH_IN_BANGLA = {
+    "চেঞ্জ": "change", "সুইচ": "switch", "টু": "to", "গো": "go", "লাইভ": "live", "সাইন": "sign", "স্ক্রিন": "screen",
+    "স্ক্রীন": "screen", "অ্যাসিস্টিভ": "assistive", "এসিস্টিভ": "assistive", "অ্যাসিস্টেড": "assistive",
+    "মোড": "mode", "মুড": "mode", "গাইড": "guide", "মি": "me", "স্টপ": "stop", "গাইডিং": "guiding", "রিড": "read",
+    "দিস": "this", "দ্যাট": "that", "হোয়াট": "what", "হোয়াট": "what", "ওয়াট": "what", "ইজ": "is", "ইন": "in",
+    "ফ্রন্ট": "front", "অফ": "off", "দ্য": "the", "দা": "the", "ডোর": "door", "উইন্ডো": "window", "টর্চ": "torch",
+    "অন": "on", "ক্যামেরা": "camera", "ফাউন্ড": "found", "ইট": "it", "রিপিট": "repeat", "স্পিক": "speak",
+    "ইংলিশ": "english", "বেঙ্গলি": "bengali", "প্লিজ": "please", "ওপেন": "open", "টার্ন": "turn", "ফাইন্ড": "find",
+    "মাই": "my", "হোয়্যার": "where", "হোয়ার": "where", "হয়্যার": "where", "চেয়ার": "chair", "টেবিল": "table",
+    "ফ্যান": "fan", "লাইট": "light", "অ্যাম": "am", "আই": "i", "লুকিং": "looking", "অ্যাট": "at", "ফর": "for",
+    "হাউ": "how", "মাচ": "much", "মানি": "money", "কালার": "colour", "গুডবাই": "goodbye", "বাই": "bye",
+    "স্লিপ": "sleep", "অ্যাগেইন": "again", "সে": "say", "সেই": "say", "ওকে": "okay", "সাইড": "side",
+}
+
+
+def english_in_bangla(t):
+    """'চেঞ্জ টু লাইভ মোড' -> 'change to live mode' when every word is English written in Bangla letters."""
+    words = normalize_bn(t).split()
+    if len(words) < 2 or any(w not in _ENGLISH_IN_BANGLA for w in words):
+        return None
+    return re.sub(r"\bfront off\b", "front of", " ".join(_ENGLISH_IN_BANGLA[w] for w in words))
+
+
 def bangla_command(text):
-    """A spoken or typed Bangla command -> the English command ("stop", "guide me", ...), else None.
-    A wake word in front ("হেই আর্গাস থামো") is allowed."""
+    """A spoken or typed Bangla command -> the English command ("stop", "guide me", "live mode", ...), else None.
+    A wake word in front ("হেই আর্গাস থামো") is allowed, and so are one or two misheard words in front of a
+    known command (the recognizer's garbled "Hey Argus")."""
     _, t = bangla_wake(text)
     for word in _POLITE_BN:
         if t.startswith(word + " "):
             t = t[len(word) + 1:]
         if t.endswith(" " + word):
             t = t[:-len(word) - 1]
-    return _COMMAND_LOOKUP.get(t.strip())
+    t = t.strip()
+    found = _COMMAND_LOOKUP.get(t) or bangla_mode_command(t) or english_in_bangla(t)
+    if found:
+        return found
+    words = t.split()
+    for k in (1, 2):
+        if len(words) - k >= 2:  # the command left must be at least two words ("পথ দেখাও")
+            found = _COMMAND_LOOKUP.get(" ".join(words[k:]))
+            if found:
+                return found
+    return None
+
+
+def _device_rx(word, thing_en, verb_en, thing_bn, verb_bn):
+    tail_en = r"(?: (?:koro|karo|kor|kar|koren|korun|kore dao|kore den|kore din|den|din|dao|do))?"
+    tail_bn = r"(?: (?:করো|করুন|কর|করে দাও|করে দিন|করে দে|দাও|দিন|দে))?"
+    pattern = (rf"^(?:please |প্লিজ |আমার )?(?:(?:turn|switch) {word} (?:the |my )?{thing_en}"
+               rf"|(?:turn|switch) (?:the |my )?{thing_en} {word}"
+               rf"|(?:the |my )?{thing_en}(?: ta| ti)? {verb_en}{tail_en}"
+               rf"|{thing_bn}(?: ?(?:টা|টি))? {verb_bn}{tail_bn})$")
+    return re.compile(unicodedata.normalize("NFC", pattern))
+
+
+_TORCH_EN = r"(?:torch|tourch|torch light|flash light|flashlight|flash|light)"
+_TORCH_BN = r"(?:টর্চ|টর্চলাইট|টর্চ লাইট|টচ|ফ্ল্যাশ|ফ্লাশ|ফ্ল্যাশলাইট|ফ্ল্যাশ লাইট|লাইট|বাতি|আলো)"
+# The phone's own commands, as in the phone apps' Commands.kt / Commands.swift: the PC only needs to know them
+# to pick the Bangla words over Google's English spelling of them ("torch jalao").
+_DEVICE_COMMANDS = [
+    ("torch on", _device_rx("on", _TORCH_EN, r"(?:on|jal\w*|jwal\w*|jol\w*|jel\w*|chal\w*)",
+                            _TORCH_BN, r"(?:অন|চালু|জ্বাল\S*|জাল\S*|জ্বেল\S*|জেল\S*)")),
+    ("torch off", _device_rx("off", _TORCH_EN, r"(?:off|of|nev\w*|neb\w*|nib\w*|niv\w*|bon\w*|bandh\w*|band)",
+                             _TORCH_BN, r"(?:অফ|বন্ধ|নেভ\S*|নিভ\S*)")),
+    ("camera on", _device_rx("on", "camera", r"(?:on|chal\w*|khol\w*|open)",
+                             r"(?:ক্যামেরা|কেমেরা)", r"(?:অন|চালু|খোল\S*|খুল\S*)")),
+    ("camera off", _device_rx("off", "camera", r"(?:off|of|bon\w*|bandh\w*|band|close)",
+                              r"(?:ক্যামেরা|কেমেরা)", r"(?:অফ|বন্ধ)")),
+]
+
+
+def phone_device_command(text):
+    """'টর্চ জ্বালাও' / 'torch jalao' / 'Hey Argus, camera off' -> 'torch on' / 'camera off'; else None."""
+    _, t = bangla_wake(text)
+    for name, rx in _DEVICE_COMMANDS:
+        if rx.match(t):
+            return name
+    return None
 
 
 # ------------------------------------------------------------------
@@ -296,6 +415,10 @@ PHRASES_BN = {
     "The road is on your left, keep to the right.": "রাস্তা আপনার বাম দিকে, ডান দিক ঘেঁষে চলুন।",
     "The road is on your right, keep to the left.": "রাস্তা আপনার ডান দিকে, বাম দিক ঘেঁষে চলুন।",
     "The way ahead looks clear, keep walking.": "সামনের পথ পরিষ্কার, হাঁটতে থাকুন।",
+    "The way ahead is clear.": "সামনের পথ পরিষ্কার।",
+    "Reach out for the handle.": "হাত বাড়িয়ে দরজার হাতলটি খুঁজুন।",
+    "The handle is on your left.": "হাতলটি আপনার বাম দিকে।",
+    "The handle is on your right.": "হাতলটি আপনার ডান দিকে।",
     "Keep walking slowly.": "ধীরে ধীরে হাঁটতে থাকুন।",
     "Stop.": "থামুন।",
     # finding things ("where is the door?")
@@ -328,6 +451,7 @@ HAZARDS_BN = {
     # the fast obstacle detector's words (argus_obstacles.py)
     "sofa": "সোফা", "bed": "খাট", "plant pot": "টবের গাছ", "toilet": "টয়লেট", "fridge": "ফ্রিজ",
     "suitcase": "স্যুটকেস", "sheep": "ভেড়া", "oven": "ওভেন",
+    "closed door": "বন্ধ দরজা", "closed gate": "বন্ধ গেট",
 }
 
 # Things people look for at home ("where is the fan switch?"), for the finder's sentences.
@@ -379,6 +503,81 @@ _BN_VOWEL_END = tuple("অআইঈউঊএওািীুূেৈোৌ")
 def _of_bn(thing):
     """'দরজা' -> 'দরজার', 'টেবিল' -> 'টেবিলের' (Bangla 'of')."""
     return thing + ("র" if thing.endswith(_BN_VOWEL_END) else "ের")
+
+
+# What walking guidance names on the left, ahead and on the right, in everyday Bangla words. Without this
+# list the translation model made "the door has scratches" into "দরজা আঁচড় আছে".
+SCENE_BN = {
+    "floor": "মেঝে", "ceiling": "ছাদ", "wall": "দেয়াল", "walls": "দেয়াল", "door": "দরজা", "doorway": "দরজা",
+    "open door": "খোলা দরজা", "closed door": "বন্ধ দরজা", "open gate": "খোলা গেট", "door handle": "দরজার হাতল", "door knob": "দরজার হাতল",
+    "doorknob": "দরজার হাতল", "handle": "হাতল", "window": "জানালা", "curtain": "পর্দা", "curtains": "পর্দা",
+    "dresser": "ড্রেসিং টেবিল", "dressing table": "ড্রেসিং টেবিল", "cabinet": "আলমারি", "bookshelf": "বইয়ের তাক",
+    "computer monitor": "কম্পিউটার মনিটর", "monitor": "মনিটর", "screen": "স্ক্রিন", "computer desk": "কম্পিউটার টেবিল",
+    "ceiling fan": "সিলিং ফ্যান", "lamp": "বাতি", "mirror": "আয়না", "picture": "ছবি", "painting": "ছবি",
+    "photo": "ছবি", "poster": "পোস্টার", "frame": "ফ্রেম", "plant": "গাছ", "plants": "গাছ",
+    "clothes": "কাপড়", "cloth": "কাপড়", "blanket": "কম্বল", "bedsheet": "চাদর", "stove": "চুলা",
+    "hallway": "করিডোর", "corridor": "করিডোর", "passage": "পথ", "path": "পথ", "steps": "সিঁড়ি",
+    "room": "ঘর", "bedroom": "শোবার ঘর", "people": "মানুষ", "man": "একজন লোক", "woman": "একজন মহিলা",
+    "child": "একটি শিশু", "wood paneling": "কাঠের প্যানেল", "wood panelling": "কাঠের প্যানেল",
+    "wooden panel": "কাঠের প্যানেল", "wood panel": "কাঠের প্যানেল", "panel": "প্যানেল", "carpet": "কার্পেট",
+    "rug": "মাদুর", "mat": "মাদুর", "wire": "তার", "wires": "তার", "cable": "তার",
+    "keyboard": "কিবোর্ড", "printer": "প্রিন্টার", "speaker": "স্পিকার", "ac": "এসি", "air conditioner": "এসি",
+    "road": "রাস্তা", "street": "রাস্তা", "building": "দালান", "gate": "গেট", "dirt": "ময়লা", "trash": "ময়লা",
+    "garbage": "ময়লা", "dust": "ধুলো", "open space": "খোলা জায়গা", "clear": "পরিষ্কার", "nothing": "কিছু নেই",
+    "religious items": "ধর্মীয় জিনিস", "items": "জিনিসপত্র", "things": "জিনিসপত্র", "objects": "জিনিসপত্র",
+    "cover": "কাভার", "cushion": "কুশন", "basket": "ঝুড়ি", "container": "পাত্র", "pot": "পাত্র",
+    "stand": "স্ট্যান্ড", "rack": "র‍্যাক", "drawer": "ড্রয়ার", "drawers": "ড্রয়ার", "chest of drawers": "ড্রয়ার",
+}
+_SCENE_SKIP_WORDS = {"a", "an", "the", "some", "two", "three", "many", "few", "several", "small", "large", "big",
+                     "white", "black", "brown", "wooden", "wood", "tiled", "red", "blue", "green", "grey", "gray",
+                     "dark", "old", "new", "metal", "plastic", "your", "my", "another", "other", "tall", "low"}
+
+
+def _scene_words_bn(thing):
+    """'a table and two chairs' -> 'টেবিল ও চেয়ার'; None unless every thing is in the word lists."""
+    items = [i for i in re.split(r"\s*,\s*|\s+and\s+", thing.strip()) if i]
+    found = [_scene_word_bn(i) for i in items]
+    if not found or None in found:
+        return None
+    unique = list(dict.fromkeys(found))
+    return " ও ".join(unique)
+
+
+def _scene_word_bn(thing):
+    """'a wooden door' -> 'দরজা' from the word lists, or None."""
+    words = [w for w in re.sub(r"[^a-z' ]", " ", thing.lower()).split()]
+    while len(words) > 1 and words[0] in ("a", "an", "the", "some", "your", "my"):
+        words = words[1:]
+    tries = [" ".join(words)]  # "wood paneling" as it is
+    while len(words) > 1 and words[0] in _SCENE_SKIP_WORDS:
+        words = words[1:]
+    tries.append(" ".join(words))  # "wooden door" -> door
+    if len(words) > 1:
+        tries.append(words[-1])  # "striped chair" -> chair
+    for key in tries:
+        for k in (key, _PLURALS.get(key), key[:-1] if key.endswith("s") and len(key) > 3 else None):
+            if k and (k in SCENE_BN or k in FIND_BN or k in HAZARDS_BN):
+                return SCENE_BN.get(k) or FIND_BN.get(k) or HAZARDS_BN.get(k)
+    return None
+
+
+_SCENE_SENTENCE = re.compile(r"^(on your left|on your right|ahead),\s+(.+?)[.!]?$", re.IGNORECASE)
+_SCENE_WHERE_BN = {"on your left": "বাম দিকে", "on your right": "ডান দিকে", "ahead": "সামনে"}
+
+
+def _scene_bn(sentence):
+    """'Ahead, a wall.' -> 'সামনে দেয়াল।'  'On your left, the door handle.' -> 'বাম দিকে দরজার হাতল।'
+    Short on purpose: the walker keeps moving while it is said. None when it isn't such a sentence, or the
+    thing needs the translation model and it isn't ready."""
+    m = _SCENE_SENTENCE.match(sentence.strip())
+    if not m:
+        return None
+    thing = _scene_words_bn(m.group(2))
+    if thing is None:
+        thing = _thing_bn(m.group(2))
+    if not thing:
+        return None
+    return f"{_SCENE_WHERE_BN[m.group(1).lower()]} {thing}।"
 
 
 def _thing_bn(thing):
@@ -1023,7 +1222,7 @@ def to_bangla(text, source="en"):
         return text
     out = []
     for sentence in split_sentences(text):
-        fixed = _fixed_bn(sentence) if source == "en" else None
+        fixed = (_fixed_bn(sentence) or _scene_bn(sentence)) if source == "en" else None
         if fixed is None:
             if not translator.ready:
                 return None

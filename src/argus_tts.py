@@ -220,8 +220,31 @@ def _bangla(text, rate):
     return audio, "audio/wav"
 
 
+# Sentences ARGUS says again and again ("সামনের পথ পরিষ্কার।", "Torch on.", the same guidance while standing
+# still) are made into sound once: the online voice takes 1-2 s per sentence.
+_AUDIO_CACHE = {}
+_AUDIO_CACHE_MAX = 300
+_audio_cache_lock = threading.Lock()
+
+
 def synthesize(text, lang="en", rate="+8%"):
     """Return (audio_bytes, mime_type) for text, or raise if no engine could speak it."""
+    key = (text, lang, rate)
+    with _audio_cache_lock:
+        hit = _AUDIO_CACHE.pop(key, None)
+        if hit is not None:
+            _AUDIO_CACHE[key] = hit  # most recently used last
+            return hit
+    result = _synthesize(text, lang, rate)
+    if len(text) <= 300:
+        with _audio_cache_lock:
+            _AUDIO_CACHE[key] = result
+            while len(_AUDIO_CACHE) > _AUDIO_CACHE_MAX:
+                _AUDIO_CACHE.pop(next(iter(_AUDIO_CACHE)))
+    return result
+
+
+def _synthesize(text, lang, rate):
     if lang == "bn" and not VOICES["bn"][0]:
         return _bangla(text, rate)
     if ENGINE == "piper":
