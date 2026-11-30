@@ -432,7 +432,49 @@ PHRASES_BN = {
     "Try another room, or ask me again.": "অন্য ঘরে চেষ্টা করুন, অথবা আমাকে আবার জিজ্ঞাসা করুন।",
     "Great, you found it.": "চমৎকার, আপনি এটি পেয়ে গেছেন।",
     "It is too dark for me to see.": "এখানে খুব অন্ধকার, আমি দেখতে পাচ্ছি না।",
+    # short walking guidance (a blind tester asked for "thamo, shamne deyal" / "dane agao" / "poth clear,
+    # shoja hato"); "Wall ahead." -> "সামনে দেয়াল।" comes from _AHEAD below
+    "Stop!": "থামুন!",
+    "Go left.": "বামে এগোন।",
+    "Go right.": "ডানে এগোন।",
+    "Stand still.": "দাঁড়ান।",
+    "Path clear, walk straight.": "পথ পরিষ্কার, সোজা হাঁটুন।",
+    "Handle on your left.": "হাতল বামে।",
+    "Handle on your right.": "হাতল ডানে।",
+    "Reach for the handle.": "হাতল খুঁজুন।",
+    "Road on your left, keep right.": "রাস্তা বামে, ডানে থাকুন।",
+    "Road on your right, keep left.": "রাস্তা ডানে, বামে থাকুন।",
+    "Too dark to see.": "খুব অন্ধকার, দেখতে পাচ্ছি না।",
+    "Turn on the light, or say torch on.": "লাইট জ্বালান, বা বলুন টর্চ জ্বালাও।",
+    "Reach out, it is right there.": "হাত বাড়ান, ঠিক সামনেই।",
+    "Walk straight.": "সোজা হাঁটুন।",
+    "Turn left.": "বামে ঘুরুন।",
+    "Turn right.": "ডানে ঘুরুন।",
+    "Turn a little left.": "একটু বামে ঘুরুন।",
+    "Turn a little right.": "একটু ডানে ঘুরুন।",
+    "Turn slowly right.": "ধীরে ডানে ঘুরুন।",
+    "Try another room.": "অন্য ঘরে চেষ্টা করুন।",
+    "I can't tell which room this is.": "এটা কোন ঘর, বুঝতে পারছি না।",
+    "You are outside.": "আপনি বাইরে আছেন।",
+    "Yes, you are outside.": "হ্যাঁ, আপনি বাইরে আছেন।",
+    "No, you seem to be outside.": "না, মনে হচ্ছে আপনি বাইরে আছেন।",
     "Turn on the room light, or say torch on.": "ঘরের লাইট জ্বালান, অথবা বলুন টর্চ জ্বালাও।",
+    # "How far is the PC?" and "Am I through the door?"
+    "Turn slowly and ask again.": "আস্তে ঘুরে আবার জিজ্ঞেস করুন।",
+    "You are at the door.": "আপনি দরজার সামনে।",
+    "Not yet.": "এখনো না।",
+    "No door in front of you.": "সামনে কোনো দরজা নেই।",
+    # where the user is (argus_scene): no road talk indoors
+    "You are indoors.": "আপনি ঘরের ভেতরে আছেন।",
+    "There is no road here.": "এখানে কোনো রাস্তা নেই।",
+    "No road or cars here.": "এখানে রাস্তা বা গাড়ি নেই।",
+    "Now outside.": "এখন বাইরে।",
+    "Now indoors.": "এখন ঘরের ভেতরে।",
+    "You seem to be outside.": "মনে হচ্ছে আপনি বাইরে আছেন।",
+    "Point the camera at the road and ask again.": "ক্যামেরা রাস্তার দিকে ধরে আবার জিজ্ঞেস করুন।",
+    # people very close ahead (the obstacle detector): "Stop! Person ahead. Go left."
+    "Person ahead.": "সামনে একজন মানুষ।",
+    "People ahead.": "সামনে অনেক মানুষ।",
 }
 _PHRASE_KEYS = {" ".join(k.lower().split()): v for k, v in PHRASES_BN.items()}
 
@@ -449,7 +491,7 @@ HAZARDS_BN = {
     "barrier": "ব্যারিকেড", "fence": "বেড়া", "bollard": "খুঁটি", "box": "বাক্স", "bin": "ডাস্টবিন",
     "dustbin": "ডাস্টবিন", "railing": "রেলিং", "construction": "নির্মাণকাজ", "ladder": "মই", "bag": "ব্যাগ",
     # the fast obstacle detector's words (argus_obstacles.py)
-    "sofa": "সোফা", "bed": "খাট", "plant pot": "টবের গাছ", "toilet": "টয়লেট", "fridge": "ফ্রিজ",
+    "sofa": "সোফা", "couch": "সোফা", "bed": "খাট", "plant pot": "টবের গাছ", "toilet": "টয়লেট", "fridge": "ফ্রিজ",
     "suitcase": "স্যুটকেস", "sheep": "ভেড়া", "oven": "ওভেন",
     "closed door": "বন্ধ দরজা", "closed gate": "বন্ধ গেট",
 }
@@ -469,6 +511,8 @@ FIND_BN = {
     "clock": "ঘড়ি", "wardrobe": "আলমারি", "almirah": "আলমারি", "cupboard": "আলমারি", "shelf": "তাক",
     "person": "মানুষ", "laptop": "ল্যাপটপ", "computer": "কম্পিউটার", "charger": "চার্জার", "socket": "সকেট",
     "plug": "প্লাগ", "pillow": "বালিশ", "towel": "তোয়ালে", "bucket": "বালতি", "tap": "কল", "glasses": "চশমা",
+    "pc": "পিসি", "monitor": "মনিটর", "computer monitor": "মনিটর", "desktop": "ডেস্কটপ", "screen": "স্ক্রিন",
+    "computer screen": "কম্পিউটারের স্ক্রিন", "backpack": "ব্যাকপ্যাক", "cat": "বিড়াল", "dog": "কুকুর",
 }
 # Extra Bangla words for the same things, as people say them at home.
 _FIND_EXTRA_BN = {
@@ -479,24 +523,32 @@ _FIND_EXTRA_BN = {
     "বিছানা": "bed", "মোবাইলটা": "phone", "ফোনটা": "phone", "চশমাটা": "glasses", "ঔষধ": "medicine",
     "ঔষধের বাক্স": "medicine box", "টয়লেটের দরজা": "door", "বাথরুমের দরজা": "door", "রান্নাঘরের দরজা": "door",
     "সুইচবোর্ড": "switchboard", "সুইচ বোর্ড": "switchboard", "পানির কল": "tap", "ফ্রিজটা": "fridge",
+    "পি সি": "pc", "পিসি": "pc", "কম্পিউটার": "computer", "মনিটর": "monitor", "ডেস্কটপ": "desktop",
 }
-_FIND_DIR_BN = {"on your left": "আপনার বাম দিকে", "a little to your left": "আপনার একটু বাম দিকে",
-                "straight ahead": "আপনার ঠিক সামনে", "a little to your right": "আপনার একটু ডান দিকে",
-                "on your right": "আপনার ডান দিকে"}
-_FIND_HEIGHT_BN = {"on the floor": "মেঝেতে", "at knee height": "হাঁটুর উচ্চতায়", "at waist height": "কোমরের উচ্চতায়",
-                   "at chest height": "বুকের উচ্চতায়", "at head height": "মাথার উচ্চতায়",
-                   "above your head": "মাথার উপরে", "on the ceiling": "ছাদে", "above your chest": "বুকের উপরে",
-                   "low down": "নিচের দিকে"}
-_FIND_DIST_BN = {"within arm's reach": "হাতের নাগালে", "about one step away": "প্রায় এক কদম দূরে",
-                 "about three or four steps away": "প্রায় তিন-চার কদম দূরে", "a few steps away": "কয়েক কদম দূরে"}
+_FIND_DIR_BN = {"on your left": "বামে", "a little to your left": "একটু বামে", "straight ahead": "সোজা সামনে",
+                "a little to your right": "একটু ডানে", "on your right": "ডানে"}
+_FIND_HEIGHT_BN = {"on the floor": "মেঝেতে", "above your head": "মাথার উপরে", "on the ceiling": "ছাদে"}
+_FIND_DIST_BN = {"within reach": "হাতের নাগালে", "one step": "এক কদম"}
 _STEP_NUMBERS_BN = {"two": "দুই", "three": "তিন", "four": "চার", "five": "পাঁচ", "six": "ছয়", "seven": "সাত",
                     "eight": "আট", "nine": "নয়", "ten": "দশ"}
-_FIND_IS = re.compile(r"^the (.+?) is ((?:on your|a little to your) (?:left|right)|straight ahead)"
-                      r"((?:, [^,]+?)*)\.$", re.IGNORECASE)
-_CANT_SEE = re.compile(r"^I (?:still )?can't see the (.+?)(?: yet)?\.$", re.IGNORECASE)
-_LOST = re.compile(r"^I lost sight of the (.+?)\.$", re.IGNORECASE)
-_NOT_FOUND = re.compile(r"^I couldn't find the (.+?) here\.$", re.IGNORECASE)
-_NEXT_TO = re.compile(r"^It is next to the (.+?)\.$", re.IGNORECASE)
+# "Door a little to your right, three steps." / "Glasses on your left, two steps, on the floor."
+_FIND_IS = re.compile(r"^(?:the )?(.+?) (on your left|on your right|a little to your left|a little to your right|"
+                      r"straight ahead)((?:, [^,]+?)*)\.$", re.IGNORECASE)
+_CANT_SEE = re.compile(r"^Can't see the (.+?) yet\.$", re.IGNORECASE)
+_CANT_SEE_NOW = re.compile(r"^Can't see the (.+?)\.$", re.IGNORECASE)
+# "PC about two meters away, three steps, a little to your left." / "PC within reach, straight ahead."
+_DIST_IS = re.compile(r"^(.+?) (?:about (\w+(?: and a half)?) meters? away|(more than ten meters away)), (\w+) steps, "
+                      r"(on your left|on your right|a little to your left|a little to your right|straight ahead)\.$",
+                      re.IGNORECASE)
+_WITHIN_REACH = re.compile(r"^(.+?) within reach, (on your left|on your right|a little to your left|"
+                           r"a little to your right|straight ahead)\.$", re.IGNORECASE)
+_METERS_BN = {"one": "এক", "one and a half": "দেড়", "two": "দুই", "two and a half": "আড়াই", "three": "তিন",
+              "four": "চার", "five": "পাঁচ", "six": "ছয়", "seven": "সাত", "eight": "আট", "nine": "নয়", "ten": "দশ"}
+_LOST = re.compile(r"^Lost the (.+?)\.$", re.IGNORECASE)
+_STILL_NO = re.compile(r"^Still no (.+?)\.$", re.IGNORECASE)
+_NOT_FOUND = re.compile(r"^No (.+?) here\.$", re.IGNORECASE)
+_NEXT_TO = re.compile(r"^Next to the (.+?)\.$", re.IGNORECASE)
+_ON_THE = re.compile(r"^On the (.+?)\.$", re.IGNORECASE)
 _BN_VOWEL_END = tuple("অআইঈউঊএওািীুূেৈোৌ")
 
 
@@ -527,6 +579,11 @@ SCENE_BN = {
     "religious items": "ধর্মীয় জিনিস", "items": "জিনিসপত্র", "things": "জিনিসপত্র", "objects": "জিনিসপত্র",
     "cover": "কাভার", "cushion": "কুশন", "basket": "ঝুড়ি", "container": "পাত্র", "pot": "পাত্র",
     "stand": "স্ট্যান্ড", "rack": "র‍্যাক", "drawer": "ড্রয়ার", "drawers": "ড্রয়ার", "chest of drawers": "ড্রয়ার",
+    "footpath": "ফুটপাত", "sidewalk": "ফুটপাত", "pavement": "ফুটপাত", "bathtub": "বাথটাব", "tub": "বাথটাব",
+    "shower": "শাওয়ার", "soap": "সাবান", "soap dispenser": "সাবানের বোতল", "broom": "ঝাড়ু", "mop": "মপ",
+    "living room": "বসার ঘর", "dining room": "খাবার ঘর", "dining table": "খাবার টেবিল", "picture frame": "ছবির ফ্রেম",
+    "shoe rack": "জুতার র‍্যাক", "washing machine": "ওয়াশিং মেশিন", "pile of clothes": "কাপড়ের স্তূপ",
+    "clothes rack": "কাপড়ের র‍্যাক", "towel rack": "তোয়ালের র‍্যাক", "bottles": "বোতল", "shelves": "তাক",
 }
 _SCENE_SKIP_WORDS = {"a", "an", "the", "some", "two", "three", "many", "few", "several", "small", "large", "big",
                      "white", "black", "brown", "wooden", "wood", "tiled", "red", "blue", "green", "grey", "gray",
@@ -561,8 +618,110 @@ def _scene_word_bn(thing):
     return None
 
 
+# "Where am I?" / "Am I in the washroom?": the rooms of a home (and a few other places), with the words
+# people and the vision model use for them, and Bangla (the room, and "in the room").
+ROOMS = {
+    "bathroom": (("bathroom", "washroom", "toilet", "restroom", "lavatory", "wc", "shower room", "bath room"),
+                 "বাথরুম", "বাথরুমে", ("বাথরুম", "ওয়াশরুম", "টয়লেট", "গোসলখানা", "বাথ রুম", "ওয়াশ রুম")),
+    "kitchen": (("kitchen", "pantry"), "রান্নাঘর", "রান্নাঘরে", ("রান্নাঘর", "রান্না ঘর", "কিচেন")),
+    "bedroom": (("bedroom", "bed room", "sleeping room"), "শোবার ঘর", "শোবার ঘরে",
+                ("শোবার ঘর", "শোয়ার ঘর", "বেডরুম", "বেড রুম")),
+    "living room": (("living room", "drawing room", "sitting room", "lounge", "family room"), "বসার ঘর", "বসার ঘরে",
+                    ("বসার ঘর", "ড্রয়িং রুম", "ড্রইং রুম", "ড্রয়িংরুম", "ড্রইংরুম", "লিভিং রুম")),
+    "dining room": (("dining room", "dining area", "dining"), "খাবার ঘর", "খাবার ঘরে", ("খাবার ঘর", "ডাইনিং রুম", "ডাইনিং")),
+    "corridor": (("corridor", "hallway", "hall", "passage", "lobby", "entrance"), "করিডোর", "করিডোরে",
+                 ("করিডোর", "করিডর", "হলওয়ে")),
+    "stairs": (("stairs", "staircase", "stairway", "stairwell"), "সিঁড়ি", "সিঁড়িতে", ("সিঁড়ি",)),
+    "balcony": (("balcony", "veranda", "verandah", "terrace", "porch"), "বারান্দা", "বারান্দায়",
+                ("বারান্দা", "ব্যালকনি", "ছাদ")),
+    "office": (("office", "workspace", "workplace", "cubicle"), "অফিস", "অফিসে", ("অফিস", "অফিস রুম")),
+    "study": (("study", "study room", "reading room"), "পড়ার ঘর", "পড়ার ঘরে", ("পড়ার ঘর",)),
+    "classroom": (("classroom", "class room", "lecture hall"), "ক্লাসরুম", "ক্লাসরুমে", ("ক্লাসরুম", "ক্লাস রুম")),
+    "shop": (("shop", "store", "supermarket", "pharmacy", "showroom"), "দোকান", "দোকানে", ("দোকান", "ফার্মেসি")),
+    # A road is told apart from "outside" (a garden, a yard, a roof): only there ARGUS talks about cars and
+    # crossing (argus_scene).
+    "road": (("road", "street", "roadside", "highway", "traffic", "crossing", "intersection", "footpath",
+              "sidewalk", "pavement", "bus stop", "parking"), "রাস্তা", "রাস্তার পাশে", ("রাস্তা", "রাস্তায়", "ফুটপাত")),
+    "outside": (("outside", "outdoors", "outdoor", "garden", "yard", "park", "roof", "rooftop", "field",
+                 "playground"), "বাইরে", "বাইরে", ("বাইরে",)),
+}
+
+
+def room_from_text(text):
+    """'This looks like a bathroom with a sink.' -> 'bathroom'; None when no room is named."""
+    low = " " + re.sub(r"[^a-z ]", " ", (text or "").lower()) + " "
+    best = None
+    for room, (words, _, _, _) in ROOMS.items():
+        for w in words:
+            i = low.find(f" {w} ")
+            if i >= 0 and (best is None or i < best[0]):
+                best = (i, room)
+    return best[1] if best else None
+
+
+_YOU_ARE_IN = re.compile(r"^You are (?:in the|on the|by a) (.+?)\.$")
+_YES_ROOM = re.compile(r"^Yes, this is the (.+?)\.$")
+_NO_ROOM = re.compile(r"^No, this looks like the (.+?)\.$")
+_INDOORS_IN = re.compile(r"^You are indoors, (?:in the|on the) (.+?)\.$")
+_YES_AT = re.compile(r"^Yes, you are (?:by a|on a|in the|on the) (.+?)\.$")
+_NO_AT = re.compile(r"^No, you seem to be (?:by a|on a|in the|on the) (.+?)\.$")
+_NOW_IN = re.compile(r"^Now (?:in the|on the|by a) (.+?)\.$")
+
+
+def _place_bn(sentence):
+    """'You are in the bathroom.' -> 'আপনি বাথরুমে আছেন।', 'You are indoors, in the bedroom.' -> 'আপনি ঘরের
+    ভেতরে, শোবার ঘরে আছেন।', 'You are by a road.' -> 'আপনি রাস্তার পাশে আছেন।' and the yes / no answers."""
+    for pattern, template in ((_YOU_ARE_IN, "আপনি {in_} আছেন।"), (_YES_ROOM, "হ্যাঁ, এটা {room}।"),
+                              (_NO_ROOM, "না, এটা {room} মনে হচ্ছে।"), (_INDOORS_IN, "আপনি ঘরের ভেতরে, {in_} আছেন।"),
+                              (_YES_AT, "হ্যাঁ, আপনি {in_} আছেন।"), (_NO_AT, "না, মনে হচ্ছে আপনি {in_} আছেন।"),
+                              (_NOW_IN, "এখন {in_}।")):
+        m = pattern.match(sentence)
+        if m and m.group(1) in ROOMS:
+            _, room, in_room, _ = ROOMS[m.group(1)]
+            return template.format(room=room, in_=in_room)
+    return None
+
+
+_AM_I_IN_BN = re.compile(r"^(?:আমি|আমরা) (?:কি|কী) (?:এখন )?(.+?)(?: আছি| আছে| আছো| এসেছি| ঢুকেছি| ঢুকলাম| এলাম)?$")
+_WHICH_ROOM_BN = re.compile(r"^(?:আমি |আমরা )?(?:এখন )?(?:এটা |এটি )?(?:কোন|কোথায়|কোন্‌) (?:ঘর|রুম|ঘরে|রুমে|জায়গা|জায়গায়)"
+                            r"(?: আছি| আছে)?$")
+
+
+_WHERE_AM_I_BN = re.compile(r"^(?:আমি|আমরা) (?:এখন )?(?:কোথায়|কই|কোন জায়গায়|কোন খানে|কোনখানে)"
+                            r"(?: আছি| আছে| দাঁড়িয়ে আছি| দাঁড়িয়ে)?(?: এখন)?(?: বলো| বলুন)?$")
+_AM_I_IN_BN2 = re.compile(r"^(?:আমি|আমরা) (?:এখন )?(.+?) (?:আছি|ঢুকেছি|ঢুকলাম|এসেছি|এলাম)(?: কি| কী|)$")
+_DOOR_BN = re.compile(r"(?:দরজা|দরজাটা|দরজাটি|দরজার|গেট|গেটটা)")
+_THROUGH_BN = re.compile(r"(?:পার|পেরি|পেরো|ঢুকে|ঢুকল|বের হ|বেরিয়ে|ছাড়িয়ে|ভেতরে|ভিতরে)")
+_AT_DOOR_BN = re.compile(r"(?:কাছে|সামনে|পাশে)")
+_FIRST_PERSON_BN = re.compile(r"(?:^|\s)(?:আমি|আমরা)(?:\s|$)|(?:ছি|লাম|েছি)(?:\s+(?:কি|কী|না))?$")
+
+
+def bangla_place(text):
+    """'আমি কি বাথরুমে?' -> 'Am I in the bathroom?'; 'আমি কোন ঘরে আছি' -> 'Where am I?'; 'আমি কি দরজা পার
+    হয়েছি?' -> 'Am I through the door?'. Else None."""
+    _, t = bangla_wake(text)
+    if not t:
+        return None
+    if _WHICH_ROOM_BN.match(t) or _WHERE_AM_I_BN.match(t):
+        return "Where am I?"
+    if _DOOR_BN.search(t) and _FIRST_PERSON_BN.search(t) and not re.search(r"(?:কোথায়|কই|খুঁজ|নিয়ে)", t):
+        if _THROUGH_BN.search(t):
+            return "Am I through the door?"
+        if _AT_DOOR_BN.search(t):
+            return "Am I at the door?"
+    m = _AM_I_IN_BN.match(t) or _AM_I_IN_BN2.match(t)
+    if not m:
+        return None
+    said = m.group(1).replace(" ", "")
+    for room, (_, _, _, names) in ROOMS.items():
+        for name in names:
+            if said.startswith(normalize_bn(name).replace(" ", "")):
+                return "Am I outside?" if room == "outside" else f"Am I in the {room}?"
+    return None
+
+
 _SCENE_SENTENCE = re.compile(r"^(on your left|on your right|ahead),\s+(.+?)[.!]?$", re.IGNORECASE)
-_SCENE_WHERE_BN = {"on your left": "বাম দিকে", "on your right": "ডান দিকে", "ahead": "সামনে"}
+_SCENE_WHERE_BN = {"on your left": "বামে", "on your right": "ডানে", "ahead": "সামনে"}
 
 
 def _scene_bn(sentence):
@@ -581,13 +740,16 @@ def _scene_bn(sentence):
 
 
 def _thing_bn(thing):
-    """'fan switch' -> 'ফ্যানের সুইচ' (from the list, else the translation model when it is ready)."""
+    """'fan switch' -> 'ফ্যানের সুইচ' (from the lists, else the translation model when it is ready)."""
     key = " ".join(thing.lower().split())
     key = key[5:] if key.startswith("your ") else key
     if key in FIND_BN:
         return FIND_BN[key]
     if key in HAZARDS_BN:
         return HAZARDS_BN[key]
+    listed = _scene_words_bn(key)
+    if listed:
+        return listed
     if translator.ready:
         try:
             return translator.translate(key, "en", "bn").strip(" ।.")
@@ -633,12 +795,10 @@ def bangla_intent(text):
         return "How much money is this?"
     if _READ_BN.search(t):
         return "Read this."
-    return _LOOK_EN.get(t)
+    return _LOOK_EN.get(t) or bangla_place(text)
 
 
-def bangla_find(text):
-    """'দরজা কোথায়?' / 'ফ্যানের সুইচটা কোথায়' / 'আমার চশমা খুঁজে দাও' -> 'door' / 'fan switch' / 'glasses'.
-    Only for things in the list, so it works without internet and without the translation model."""
+def _find_reverse():
     global _FIND_REVERSE
     if _FIND_REVERSE is None:
         rev = {}
@@ -647,6 +807,57 @@ def bangla_find(text):
         for bn, en in _FIND_EXTRA_BN.items():
             rev.setdefault(normalize_bn(bn), en)
         _FIND_REVERSE = rev
+    return _FIND_REVERSE
+
+
+def _known_thing(thing, possessive=False):
+    """'পিসিটা' -> 'pc', 'দরজার' (possessive) -> 'door', 'PC' -> 'pc'; None when it isn't in the list."""
+    thing = re.sub(r"\s+(টাকে|টিকে|টার|টির|টা|টি)$", r"\1", thing.strip())  # "পিসি টা" -> "পিসিটা"
+    if re.fullmatch(r"[a-z ]+", thing):
+        return thing if thing in FIND_BN else None
+    forms = [thing]
+    for ending in ("টাকে", "টিকে", "টার", "টির", "টা", "টি", "গুলো"):
+        if thing.endswith(ending):
+            forms.append(thing[: -len(ending)])
+    if possessive:  # "দরজার" -> দরজা, "টেবিলের" -> টেবিল
+        forms += [f[:-2] for f in list(forms) if f.endswith("ের")] + [f[:-1] for f in list(forms) if f.endswith("র")]
+    rev = _find_reverse()
+    return next((rev[f] for f in forms if f in rev), None)
+
+
+# "পিসিটা আমার থেকে কত দূরে?" / "আমি দরজা থেকে কত দূরে?" / "দরজা পর্যন্ত কত দূর?" / "পিসির দূরত্ব কত?"
+_HOW_FAR_BN = r"(?:কত|কতো|কতটা|কতটুকু|কতখানি) ?(?:দূরে|দূর|দুরে|দুর|মিটার(?: দূরে)?|কদম(?: দূরে)?|ফুট(?: দূরে)?|পা(?: দূরে)?)"
+_FROM_ME_BN = r"(?:আমার থেকে|আমার কাছ থেকে|আমার কাছে থেকে|আমার হতে|এখান থেকে|এখান হতে)"
+_TAIL_BN = r"(?: আছে| আছি| হবে| হয়)?(?: বলো| বলুন| বলতে পারো| বলতে পারবে)?"
+_DISTANCE_BN = [
+    (re.compile(rf"^(?:{_FROM_ME_BN} )?(.+?) (?:{_FROM_ME_BN} )?{_HOW_FAR_BN}{_TAIL_BN}$"), False),
+    (re.compile(rf"^(?:আমি|আমরা) (.+?) (?:থেকে|হতে) {_HOW_FAR_BN}{_TAIL_BN}$"), False),
+    (re.compile(rf"^(.+?) (?:পর্যন্ত|অবধি) (?:কত|কতো|কতটা|কতটুকু) ?(?:দূর|দূরে|দুর|দুরে|পথ|মিটার|কদম){_TAIL_BN}$"), False),
+    (re.compile(rf"^(?:{_FROM_ME_BN} )?(.+?) দূরত্ব (?:কত|কতো|কতটা|কতটুকু){_TAIL_BN}$"), True),
+]
+
+
+def bangla_distance(text):
+    """'পিসিটা আমার থেকে কত দূরে?' -> 'pc'; 'আমি দরজা থেকে কত দূরে আছি' -> 'door'. Only for things in the list."""
+    _, t = bangla_wake(text)
+    for word in _POLITE_BN:
+        t = t.replace(word + " ", "") if t.startswith(word + " ") else t
+    for pattern, possessive in _DISTANCE_BN:
+        m = pattern.match(t)
+        if not m:
+            continue
+        thing = re.sub(r"^(?:আমার|আমাদের|ওই|ঐ|এই|আমি|আমরা) ", "", m.group(1))
+        thing = re.sub(r" (?:থেকে|হতে)$", "", thing)
+        known = _known_thing(thing, possessive=True)
+        if known:
+            return known
+    return None
+
+
+def bangla_find(text):
+    """'দরজা কোথায়?' / 'ফ্যানের সুইচটা কোথায়' / 'আমার চশমা খুঁজে দাও' -> 'door' / 'fan switch' / 'glasses'.
+    Only for things in the list, so it works without internet and without the translation model."""
+    _find_reverse()
     _, t = bangla_wake(text)
     for word in _POLITE_BN:
         t = t.replace(word + " ", "") if t.startswith(word + " ") else t
@@ -654,22 +865,35 @@ def bangla_find(text):
         m = pattern.match(t)
         if not m:
             continue
-        thing = m.group(1).strip()
-        forms = [thing]
-        for ending in ("টাকে", "টিকে", "টার", "টির", "টা", "টি", "গুলো"):
-            if thing.endswith(ending):
-                forms.append(thing[: -len(ending)])
-        if possessive:  # "দরজার কাছে" -> দরজা, "টেবিলের কাছে" -> টেবিল
-            forms += [f[:-2] for f in list(forms) if f.endswith("ের")] + [f[:-1] for f in list(forms) if f.endswith("র")]
-        for form in forms:
-            if form in _FIND_REVERSE:
-                return _FIND_REVERSE[form]
+        return _known_thing(m.group(1), possessive)  # "দরজার কাছে" -> দরজা (possessive), "পিসি টা" -> পিসি
+    return None
+
+
+def _distance_bn(sentence):
+    """'PC about two meters away, three steps, a little to your left.' -> 'পিসি প্রায় দুই মিটার দূরে, তিন কদম,
+    একটু বামে।'"""
+    m = _DIST_IS.match(sentence)
+    if m:
+        thing = _thing_bn(m.group(1))
+        steps = _STEP_NUMBERS_BN.get(m.group(4).lower())
+        meters = "দশ মিটারের বেশি দূরে" if m.group(3) else (
+            f"প্রায় {_METERS_BN[m.group(2).lower()]} মিটার দূরে" if m.group(2).lower() in _METERS_BN else None)
+        if thing and steps and meters:
+            return f"{thing} {meters}, {steps} কদম, {_FIND_DIR_BN[m.group(5).lower()]}।"
         return None
+    m = _WITHIN_REACH.match(sentence)
+    if m:
+        thing = _thing_bn(m.group(1))
+        return f"{thing} হাতের নাগালে, {_FIND_DIR_BN[m.group(2).lower()]}।" if thing else None
     return None
 
 
 def _find_bn(sentence):
-    """The finder's own sentences in Bangla, without the translation model for known things."""
+    """The finder's own sentences in Bangla, without the translation model for known things:
+    'Door a little to your right, three steps.' -> 'দরজা একটু ডানে, তিন কদম।'"""
+    dist = _distance_bn(sentence)
+    if dist:
+        return dist
     m = _FIND_IS.match(sentence)
     if m:
         thing = _thing_bn(m.group(1))
@@ -683,25 +907,27 @@ def _find_bn(sentence):
             elif low in _FIND_DIST_BN:
                 parts.append(_FIND_DIST_BN[low])
             else:
-                n = re.match(r"about (\w+) steps away$", low)
+                n = re.match(r"(\w+) steps$", low)
                 if not n or n.group(1) not in _STEP_NUMBERS_BN:
                     return None
-                parts.append(f"প্রায় {_STEP_NUMBERS_BN[n.group(1)]} কদম দূরে")
+                parts.append(f"{_STEP_NUMBERS_BN[n.group(1)]} কদম")
         return f"{thing} " + ", ".join(parts) + "।"
-    m = _NEXT_TO.match(sentence)
-    if m:
-        thing = _thing_bn(m.group(1))
-        return f"এটি {_of_bn(thing)} পাশে।" if thing else None
-    for pattern, template in ((_CANT_SEE, "আমি এখনো {} দেখতে পাচ্ছি না।"), (_LOST, "আমি {} আর দেখতে পাচ্ছি না।"),
-                              (_NOT_FOUND, "আমি এখানে {} খুঁজে পাইনি।")):
+    for pattern, template in ((_NEXT_TO, "{of} পাশে।"), (_ON_THE, "{of} উপরে।"),
+                              (_CANT_SEE, "এখনো {} দেখছি না।"), (_CANT_SEE_NOW, "{} দেখতে পাচ্ছি না।"),
+                              (_LOST, "{} আর দেখছি না।"),
+                              (_STILL_NO, "এখনো {} দেখছি না।"), (_NOT_FOUND, "এখানে {} পাইনি।")):
         m = pattern.match(sentence)
         if m:
             thing = _thing_bn(m.group(1))
-            return template.format(thing) if thing else None
+            return template.format(thing, of=_of_bn(thing)) if thing else None
     return None
+
+
 _PLURALS = {"buses": "bus", "lorries": "lorry", "benches": "bench", "shelves": "shelf", "boxes": "box"}
 _THERE_IS = re.compile(r"^there is (?:(a|an) )?(.+?) ahead of you[.!]?$", re.IGNORECASE)
 _COMING = re.compile(r"^(?:(a|an) )?(.+?) is coming toward you[.!]?$", re.IGNORECASE)
+_AHEAD = re.compile(r"^(?:the |a |an )?(.+?) ahead[.!]?$", re.IGNORECASE)          # "Wall ahead."
+_COMING_SHORT = re.compile(r"^(?:the |a |an )?(.+?) coming[.!]?$", re.IGNORECASE)  # "Car coming."
 
 
 def _hazard_bn(article, thing):
@@ -729,7 +955,17 @@ def _fixed_bn(sentence):
         thing = _hazard_bn(m.group(1), m.group(2))
         if thing:
             return f"{thing} আপনার দিকে আসছে।"
-    return _find_bn(sentence.strip())
+    m = _AHEAD.match(sentence.strip())
+    if m and not m.group(1).lower().startswith(("way ", "path ", "road ")):
+        thing = _hazard_bn(None, m.group(1)) or _scene_words_bn(m.group(1))
+        if thing:
+            return f"সামনে {thing}।"
+    m = _COMING_SHORT.match(sentence.strip())
+    if m:
+        thing = _hazard_bn(None, m.group(1))
+        if thing:
+            return f"{thing} আসছে।"
+    return _find_bn(sentence.strip()) or _place_bn(sentence.strip())
 
 
 _SENTENCE_SPLIT = re.compile("(?<=[.!?\u0964])" + r"""["')\]]*\s+""")  # \u0964 is the Bangla full stop

@@ -196,24 +196,54 @@ def _mms_wav(text, rate):
     return buf.getvalue()
 
 
+# After the online voice fails because the internet is down, the offline voice is used directly for this
+# long, then the online one is tried again. (It was two minutes, and one odd failure in a home test left
+# ARGUS on the slow offline voice, 1.5-2.5 s a sentence, for the rest of the walk.)
+EDGE_RETRY_S = float(os.getenv("ARGUS_TTS_EDGE_RETRY", "20"))
+EDGE_TIMEOUT_S = float(os.getenv("ARGUS_TTS_EDGE_TIMEOUT", "6"))
+_edge_failures = 0
+
+
+def _edge_bn(text, rate):
+    """The online Bangla voice, with a time limit (a stalled connection must not hold up a warning)."""
+    import concurrent.futures
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        return pool.submit(_edge_mp3, text, "bn", rate).result(timeout=EDGE_TIMEOUT_S)
+    finally:
+        pool.shutdown(wait=False)  # a stalled request finishes (or fails) on its own
+
+
 def _bangla(text, rate):
-    """Bangla: the online Edge voice first (it sounds better), the offline MMS voice when there is no
-    internet. After a failed online try, the offline voice is used directly for the next two minutes."""
-    global _edge_down_until
+    """Bangla: the online Edge voice first (it sounds better and is faster), the offline MMS voice when
+    there is no internet. "No audio was received" is about that one sentence (the service sometimes
+    refuses a text), so it is tried once more and only that sentence uses the offline voice. A network
+    failure switches to the offline voice for EDGE_RETRY_S, then the online voice is tried again."""
+    global _edge_down_until, _edge_failures
     start = time.time()
     if BN_ENGINE != "mms" and time.time() >= _edge_down_until:
-        try:
-            audio = _edge_mp3(text, "bn", rate)
-            if audio:
-                print(f"[TTS] Bangla voice: online, {int((time.time() - start) * 1000)} ms")
-                return audio, "audio/mpeg"
-            raise RuntimeError("the online voice returned no audio")
-        except Exception as exc:
-            if BN_ENGINE == "edge":
-                raise
-            _edge_down_until = time.time() + 120
-            print(f"[TTS] Online Bangla voice unavailable ({type(exc).__name__}: {exc}); "
-                  "using the slower offline voice for now. If this PC has internet, run: pip install -U edge-tts")
+        for attempt in (1, 2):
+            try:
+                audio = _edge_bn(text, rate)
+                if audio:
+                    _edge_failures = 0
+                    print(f"[TTS] Bangla voice: online, {int((time.time() - start) * 1000)} ms")
+                    return audio, "audio/mpeg"
+                raise RuntimeError("the online voice returned no audio")
+            except Exception as exc:
+                if BN_ENGINE == "edge" and attempt == 2:
+                    raise
+                one_sentence = "NoAudioReceived" in type(exc).__name__ or "no audio" in str(exc).lower()
+                if one_sentence and attempt == 1:
+                    continue  # once more: it usually works the second time
+                if not one_sentence:
+                    _edge_failures += 1
+                    _edge_down_until = time.time() + EDGE_RETRY_S * min(_edge_failures, 3)
+                print(f"[TTS] Online Bangla voice failed ({type(exc).__name__}: {exc}); "
+                      + ("this sentence uses the offline voice." if one_sentence else
+                         f"offline voice for {int(_edge_down_until - time.time())} s, then online again. "
+                         "If this PC has internet, run: pip install -U edge-tts"))
+                break
     start = time.time()
     audio = _mms_wav(text, rate)
     print(f"[TTS] Bangla voice: offline, {int((time.time() - start) * 1000)} ms")
@@ -242,6 +272,43 @@ def synthesize(text, lang="en", rate="+8%"):
             while len(_AUDIO_CACHE) > _AUDIO_CACHE_MAX:
                 _AUDIO_CACHE.pop(next(iter(_AUDIO_CACHE)))
     return result
+
+
+_warm_lock = threading.Lock()
+
+
+def warm(texts, lang="en", rate="+8%"):
+    """Make short sentences that are said again and again ("থামুন!", "সামনে দেয়াল।") into sound in the
+    background, so the first warning starts at once too. Stops at the first failure (no internet)."""
+    def run():
+        if not _warm_lock.acquire(blocking=False):
+            return  # already warming
+        try:
+            for text in texts:
+                key = (text, lang, rate)
+                with _audio_cache_lock:
+                    if key in _AUDIO_CACHE:
+                        continue
+                try:
+                    if lang == "bn" and not VOICES["bn"][0]:
+                        # online voice only: the offline one runs on the processor and would hold up
+                        # the sentences being said right now
+                        if BN_ENGINE == "mms" or time.time() < _edge_down_until:
+                            return
+                        result = _edge_bn(text, rate), "audio/mpeg"
+                        if not result[0]:
+                            return
+                        with _audio_cache_lock:
+                            _AUDIO_CACHE[key] = result
+                    else:
+                        synthesize(text, lang, rate)
+                except Exception as exc:
+                    print(f"[TTS] Could not prepare \"{text}\" ({type(exc).__name__}); later sentences are made when said.")
+                    return
+        finally:
+            _warm_lock.release()
+
+    threading.Thread(target=run, daemon=True, name="tts-warm").start()
 
 
 def _synthesize(text, lang, rate):

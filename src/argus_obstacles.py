@@ -5,12 +5,14 @@ step ahead, so while walking guidance (or finding something) is on, this detecto
 camera picture the phone sends (two to four a second) and warns at once when something the user
 could walk into is close and in their path, or a vehicle is coming toward them:
 
-    "Careful! There is a chair ahead of you. Move a little to your left to go around it."
-    "Stop. There is a table ahead of you. Move a little to your right to go around it."
-    "Careful! A car is coming toward you. Stand still until it passes."
+    "Careful! Chair ahead. Go left."
+    "Stop! Table ahead. Go right."
+    "Stop! Car coming. Stand still."
 
-The sentences use the same wording as the model-based guidance, so they have fixed Bangla
-translations (argus_language.PHRASES_BN) and need no translation model.
+Short on purpose (a blind tester asked for "thamo, shamne deyal" style warnings): a long sentence is
+still playing when the walker has already moved on. The sentences use the same wording as the
+model-based guidance, so they have fixed Bangla translations (argus_language) and need no
+translation model: "থামুন! সামনে টেবিল। ডানে এগোন।"
 
 It also finds everyday things for "where is the chair / my cup / the bottle" (`locate`), with a
 direction and a rough distance from the box, which is more exact than the language model's guess.
@@ -18,7 +20,9 @@ direction and a rough distance from the box, which is more exact than the langua
 How close is close: the camera is held or worn at chest height, pointing ahead. Something whose box
 reaches the bottom of the picture stands within about two to three steps; when it also fills more
 than half of the picture it is about one step away. Only the middle of the picture (the walking
-corridor) counts as "in the path". People are never warned about: they see the user and make way.
+corridor) counts as "in the path". People are warned about only when very close: one person about one step
+ahead ("Stop! Person ahead. Go left."), or two or more people close in the path, a crowd ("Careful! People
+ahead. Go right."). Further away they see the user coming and make way.
 
 Needs the `ultralytics` package. Without it ARGUS works as before, with the model-based guidance only.
 
@@ -32,6 +36,8 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+
+import argus_scene
 
 ENABLED = os.getenv("ARGUS_OBSTACLES", "1") != "0"
 MODEL_NAME = os.getenv("ARGUS_OBSTACLE_MODEL", "yolo11s.pt")
@@ -57,6 +63,8 @@ FINDABLE = {
     "phone": ["cell phone"], "mobile": ["cell phone"], "mobile phone": ["cell phone"], "my phone": ["cell phone"],
     "remote": ["remote"], "tv remote": ["remote"], "remote control": ["remote"],
     "tv": ["tv"], "television": ["tv"], "laptop": ["laptop"], "computer": ["laptop", "tv"],
+    "pc": ["tv", "laptop"], "monitor": ["tv"], "computer monitor": ["tv"], "desktop": ["tv", "laptop"],
+    "computer screen": ["tv", "laptop"], "screen": ["tv", "laptop"],
     "keyboard": ["keyboard"], "mouse": ["mouse"], "book": ["book"], "books": ["book"], "clock": ["clock"],
     "toilet": ["toilet"], "sink": ["sink"], "basin": ["sink"], "fridge": ["refrigerator"],
     "refrigerator": ["refrigerator"], "oven": ["oven"], "microwave": ["microwave"],
@@ -119,8 +127,41 @@ def nearness(d):
 
 
 def _side_blocked(dets, lo, hi, skip):
-    return any(o is not skip and o.name in OBSTACLES and nearness(o) and min(o.x2, hi) - max(o.x1, lo) > 0.05
-               for o in dets)
+    return any(o is not skip and (o.name in OBSTACLES or o.name == "person") and nearness(o)
+               and min(o.x2, hi) - max(o.x1, lo) > 0.05 for o in dets)
+
+
+PERSON_MIN_H = 0.35  # a person's box at least this tall (not a hand or an arm at the bottom of the picture)
+
+
+def people_ahead(dets):
+    """People the walker is about to walk into, as one box: ("person", box) for one person about one step
+    ahead in the path, ("people", box) for two or more close (two to three steps) in the path, else None."""
+    close = [d for d in dets if d.name == "person" and d.conf >= WARN_CONF and in_path(d) and nearness(d)
+             and d.y2 - d.y1 >= PERSON_MIN_H]
+    if len(close) >= 2:
+        # as wide as the group, as near as its nearest person
+        nearest = max(close, key=lambda d: (nearness(d), d.y2 - d.y1))
+        box = Det("people", min(d.x1 for d in close), nearest.y1, max(d.x2 for d in close), nearest.y2,
+                  max(d.conf for d in close))
+        return "people", box
+    if close and nearness(close[0]) == 2:
+        d = close[0]
+        return "person", Det("person", d.x1, d.y1, d.x2, d.y2, d.conf)
+    return None
+
+
+GO_LEFT, GO_RIGHT, STAND_STILL = "Go left.", "Go right.", "Stand still."
+
+
+def warning(lead, thing, how):
+    """'Stop!', 'table', 'Go right.' -> 'Stop! Table ahead. Go right.'"""
+    return f"{lead} {thing[:1].upper() + thing[1:]} ahead. {how}"
+
+
+def coming(thing):
+    """'car' -> 'Stop! Car coming. Stand still.'"""
+    return f"Stop! {thing[:1].upper() + thing[1:]} coming. {STAND_STILL}"
 
 
 def way_around(target, dets, keep=None):
@@ -130,19 +171,15 @@ def way_around(target, dets, keep=None):
     left_free = not _side_blocked(dets, 0.0, 0.35, target)
     right_free = not _side_blocked(dets, 0.65, 1.0, target)
     if keep == "left" and left_free:
-        return "Move a little to your left to go around it."
+        return GO_LEFT
     if keep == "right" and right_free:
-        return "Move a little to your right to go around it."
+        return GO_RIGHT
     prefer_left = target.cx >= 0.5  # it sits more to the right: pass on the left
     if prefer_left and left_free or (not prefer_left and not right_free and left_free):
-        return "Move a little to your left to go around it."
+        return GO_LEFT
     if right_free:
-        return "Move a little to your right to go around it."
-    return "Slow down and stand still, I will check again."
-
-
-def _a(word):
-    return ("an " if word[:1] in "aeiou" else "a ") + word
+        return GO_RIGHT
+    return STAND_STILL
 
 
 class Assessor:
@@ -168,7 +205,7 @@ class Assessor:
 
     def _repeat(self, name, level, now, backoff=True):
         """True when this warning was said too recently. While the same thing stays close, the warnings
-        come further apart (6, 12, then every 18 s); coming closer ("Stop.") is always said at once."""
+        come further apart (6, 12, then every 18 s); coming closer ("Stop!") is always said at once."""
         when, before, count = self.last.get(name, (0.0, 0, 0))
         gap = REPEAT_S * min(max(count, 1), 3) if backoff else REPEAT_S
         if level > before or now - when >= gap:
@@ -198,6 +235,8 @@ class Assessor:
         step away) or "obstacle"."""
         now = time.time() if now is None else now
         self._undo = None
+        everyone = [d for d in dets if (d.name in OBSTACLES or d.name == "person") and d.conf >= WARN_CONF]
+        crowd = people_ahead(dets)
         dets = [d for d in dets if d.name in OBSTACLES and d.conf >= WARN_CONF]
 
         # A vehicle near the middle whose box grew by a third within about a second and a half
@@ -212,13 +251,14 @@ class Assessor:
             if len(areas) >= 3 and areas[-1][1] >= 0.02 and areas[-1][1] >= 1.33 * min(a for _, a in areas[:-1]) \
                     and areas[-1][0] - areas[0][0] >= 0.4:
                 if not self._repeat(name + " coming", 1, now, backoff=False):
-                    w = _a(name)
-                    return f"Careful! {w[0].upper() + w[1:]} is coming toward you. Stand still until it passes.", "vehicle"
+                    return coming(name), "vehicle"
 
         close = [d for d in dets if in_path(d) and nearness(d)]
-        self.recent.append({OBSTACLES[d.name] for d in close})
+        if crowd is not None:
+            close.append(crowd[1])  # a person about one step ahead, or a crowd close in the path
+        self.recent.append({OBSTACLES.get(d.name, d.name) for d in close})
         for d in close:
-            self.seen_at[OBSTACLES[d.name]] = now
+            self.seen_at[OBSTACLES.get(d.name, d.name)] = now
         for gone in [n for n, t in self.seen_at.items() if now - t > FORGET_S]:
             del self.seen_at[gone]
             self.last.pop(gone, None)
@@ -227,7 +267,7 @@ class Assessor:
             return None
         # the closest one: the biggest box among the nearest level
         target = max(close, key=lambda d: (nearness(d), d.area))
-        name = OBSTACLES[target.name]
+        name = OBSTACLES.get(target.name, target.name)
         seen = sum(1 for s in self.recent if name in s)
         level = nearness(target)
         if seen < 2:
@@ -235,13 +275,17 @@ class Assessor:
         if level < 2 and (seen < 3 or not CORRIDOR[0] <= target.cx <= CORRIDOR[1]):
             return None  # two or three steps away: only when it is straight ahead in three pictures running
         if self.finding and level < 2:
-            return None  # turning on the spot to find something: only "Stop." when about one step away
+            return None  # turning on the spot to find something: only "Stop!" when about one step away
         if self._repeat(name, level, now):
             return None
-        how = way_around(target, dets, self.side.get(name))
+        how = way_around(target, [d for d in everyone if not _inside(d, target)], self.side.get(name))
         self.side[name] = "left" if "left" in how else "right" if "right" in how else None
-        lead = "Stop." if level == 2 else "Careful!"
-        return f"{lead} There is {_a(name)} ahead of you. {how}", "stop" if level == 2 else "obstacle"
+        return warning("Stop!" if level == 2 else "Careful!", name, how), "stop" if level == 2 else "obstacle"
+
+
+def _inside(d, box):
+    """A person who is the one (or part of the group) being warned about, not something at its side."""
+    return box.name in ("people", "person") and d.name == "person" and in_path(d) and nearness(d) > 0
 
 
 def clock_words(cx):
@@ -278,6 +322,47 @@ def steps_words(d):
     if size >= 0.1:
         return "about three or four steps away"
     return "a few steps away"
+
+
+# Usual real size of each kind of thing, in metres (height, width; None when it varies too much), for
+# "how far is the PC?". A monitor or TV counts as about 0.4 m tall with its stand.
+SIZES = {
+    "person": (1.65, None), "chair": (0.9, 0.5), "couch": (0.85, None), "bed": (None, None),
+    "dining table": (0.75, None), "tv": (0.4, 0.6), "laptop": (0.24, 0.33), "keyboard": (None, 0.45),
+    "mouse": (None, 0.1), "cup": (0.1, 0.08), "wine glass": (0.18, 0.08), "bottle": (0.25, 0.08),
+    "toilet": (0.75, 0.4), "sink": (None, 0.5), "refrigerator": (1.7, 0.7), "oven": (0.6, 0.6),
+    "microwave": (0.3, 0.5), "potted plant": (0.5, None), "backpack": (0.45, 0.3), "handbag": (0.3, 0.35),
+    "suitcase": (0.6, 0.4), "clock": (0.3, 0.3), "cell phone": (0.15, 0.07), "remote": (0.18, 0.05),
+    "dog": (0.5, None), "cat": (0.25, None), "bench": (0.8, None), "car": (1.5, None), "bus": (3.0, None),
+    "truck": (3.0, None), "motorcycle": (1.1, None), "bicycle": (1.0, None), "vase": (0.3, 0.15),
+    "book": (0.24, None), "umbrella": (None, None), "bowl": (None, 0.15),
+}
+# A phone's main camera sees about 67 degrees across the long side of the picture: focal length in pixels
+# = long side x 0.755. Webcams and head cameras are close enough to this.
+FOCAL_PER_LONG_SIDE = 0.755
+STEP_M = 0.65  # one walking step
+EDGE = 0.01
+
+
+def distance_m(d, width, height):
+    """About how far a detected thing is, in metres, from its usual size and its size in the picture
+    (width x height pixels). None for kinds of things whose size varies too much."""
+    real_h, real_w = SIZES.get(d.name, (None, None))
+    if real_h is None and real_w is None:
+        return None
+    focal = FOCAL_PER_LONG_SIDE * max(width, height)
+    h_px, w_px = (d.y2 - d.y1) * height, (d.x2 - d.x1) * width
+    cut_v = d.y1 <= EDGE or d.y2 >= 1 - EDGE  # cut by the top or bottom of the picture: looks smaller
+    cut_h = d.x1 <= EDGE or d.x2 >= 1 - EDGE
+    by_h = real_h * focal / h_px if real_h and h_px > 2 else None
+    by_w = real_w * focal / w_px if real_w and w_px > 2 else None
+    if by_h is not None and not cut_v:
+        est = by_h
+    elif by_w is not None and not cut_h:
+        est = by_w
+    else:  # cut on every side it could be measured by: closer than this
+        est = min(v for v in (by_h, by_w) if v is not None) if (by_h or by_w) else None
+    return None if est is None else max(0.3, min(est, 20.0))
 
 
 def describe_location(thing, d):
@@ -317,6 +402,9 @@ class ObstacleWatcher:
         self._last_run = 0.0
         self.last_dets = []               # the newest picture's detections, for confirms()
         self.last_at = 0.0
+        self.seen_names = {}              # detector class -> when it was last seen (for scene_hint)
+        self.last_frame_at = 0.0          # when the picture of the newest warning check arrived
+        self._frame_at = 0.0
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._model_lock = threading.Lock()
@@ -402,6 +490,28 @@ class ObstacleWatcher:
             return None
         return any(d.name in classes and in_path(d) and d.y2 >= 0.5 for d in self.last_dets)
 
+    def note_seen(self, dets, now=None):
+        now = time.time() if now is None else now
+        for d in dets:
+            if d.conf >= WARN_CONF:
+                self.seen_names[d.name] = now
+
+    def scene_hint(self, frame=None, window=8.0):
+        """What the detector says about the place: "road" (a car, bus, truck, motorbike or traffic light seen
+        in the last `window` seconds), "indoor" (a bed, sofa, toilet, TV, fridge...) or None. With `frame`
+        and the detector not already watching, that picture is checked first (it takes a few milliseconds)."""
+        if frame is not None and self.model is not None and (not self.watching or time.time() - self.last_at > 1.0):
+            try:
+                self.note_seen(self.detect(frame))
+            except Exception as exc:
+                print(f"[OBSTACLES] Scene check failed: {type(exc).__name__}: {exc}")
+        now = time.time()
+        return argus_scene.detector_hint(n for n, t in list(self.seen_names.items()) if now - t <= window)
+
+    def saw(self, classes, window=10.0):
+        now = time.time()
+        return any(n in classes and now - t <= window for n, t in list(self.seen_names.items()))
+
     def set_finding(self, on):
         """While looking for something, only warn about what is about one step away."""
         self.assessor.finding = bool(on)
@@ -425,6 +535,7 @@ class ObstacleWatcher:
             return
         with self._lock:
             self._frame = frame
+            self._frame_at = time.time()
         self._wake.set()
 
     def _loop(self):
@@ -436,12 +547,15 @@ class ObstacleWatcher:
                 time.sleep(wait)
             with self._lock:
                 frame, self._frame = self._frame, None
+                frame_at = self._frame_at
             if frame is None or not self.watching:
                 continue
+            self.last_frame_at = frame_at
             self._last_run = time.time()
             try:
                 dets = self.detect(frame)
                 self.last_dets, self.last_at = dets, time.time()
+                self.note_seen(dets, self.last_at)
                 found = self.assessor.assess(dets)
             except Exception as exc:
                 print(f"[OBSTACLES] Detection failed: {type(exc).__name__}: {exc}")

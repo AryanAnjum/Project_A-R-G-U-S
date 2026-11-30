@@ -10,7 +10,7 @@ AppId={{6F3A2C1E-8B4D-4E7A-9C2F-A5D1E0B3C742}
 AppName=A.R.G.U.S.
 AppVersion={#AppVersion}
 AppVerName=A.R.G.U.S. {#AppVersion}
-AppPublisher=Aryan Anjum
+AppPublisher=Anik Mondal,Aryan Anjum
 AppPublisherURL=https://github.com/AryanAnjum/Project_A-R-G-U-S
 ; Per-user install: no admin rights needed, and the app can write its logs next to itself.
 DefaultDirName={localappdata}\Programs\ARGUS

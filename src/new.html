@@ -370,6 +370,7 @@ body.demo #promptInput { font-size: 17px; }
       <div class="tiles">
         <div class="tile"><span class="k">GPU temp</span><span class="v" id="gpuTemp">--</span></div>
         <div class="tile"><span class="k">First audio</span><span class="v" id="firstAudio">--</span></div>
+        <div class="tile" style="grid-column: span 2" title="Walking guidance: from the camera picture to its voice"><span class="k">Guide</span><span class="v" id="guideLatency">--</span></div>
       </div>
     </section>
     <section class="panel" aria-label="Latency of the last reply">
@@ -522,7 +523,7 @@ function setConnected(ok) {
 const HANDLERS = {
   hello(d) {
     $("gpuLabel").textContent = `${d.gpu_name} · ${d.vram_total} GB`;
-    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-11-29 closed door build`);
+    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-11-30 surroundings build`);
     if (d.language) languageState(d.language);
     if (d.max_image_px) state.maxPx = d.max_image_px;
     if (d.ocr_max_px) state.ocrPx = d.ocr_max_px;
@@ -716,6 +717,8 @@ function updateMetrics(d) {
   $("vramBar").style.background = pct >= 90 ? "var(--red)" : "var(--accent)";
   $("gpuTemp").textContent = d.temperature === "--" ? "--" : `${d.temperature}°C`;
   $("firstAudio").textContent = d.latency === "--" ? "--" : `${d.latency} ms`;
+  if (d.guide_latency !== undefined)
+    $("guideLatency").textContent = d.guide_latency === "--" ? "--" : `${(d.guide_latency / 1000).toFixed(1)} s`;
   if (d.gpu_name) $("gpuLabel").textContent = `${d.gpu_name} · ${total.toFixed(0)} GB`;
 }
 

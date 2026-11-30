@@ -244,17 +244,70 @@ and earphones. Everything works by voice, in Bangla or English.
    classes) checks every camera picture, about 5 times a second, about 10 ms each on the GPU. It
    warns only about things that are close *and* in the walking path (chairs, tables, sofas, beds,
    benches, plant pots, bicycles, motorbikes, cars, buses, dogs, cats, cows, goats...), and only after
-   seeing them in two pictures in a row: *"Careful! There is a chair ahead of you. Move a little to
-   your left to go around it."* It picks the side that is free; when both sides are blocked it says
-   *"Slow down and stand still"*, and *"Stop."* when the thing is very close. A car, bus or motorbike
-   that grows quickly in the picture is coming closer: *"Careful! A car is coming toward you. Stand
-   still until it passes."* People are never warned about (they see the user and make way).
-2. **The vision-language model** every 2.5 s, for what the detector does not know: walls, stairs,
-   steps, doors, poles, holes, kerbs. It says left / ahead / right and stays quiet while the path is clear.
+   seeing them in two pictures in a row: *"Careful! Chair ahead. Go left."* (*"সাবধান! সামনে চেয়ার।
+   বামে এগোন।"*). It picks the side that is free; when both sides are blocked it says *"Stand still."*,
+   and it starts with *"Stop!"* when the thing is very close. A car, bus or motorbike that grows quickly
+   in the picture is coming closer: *"Stop! Car coming. Stand still."* People are warned about only
+   when very close: one person about one step ahead (*"Stop! Person ahead. Go left."*, *"থামুন! সামনে
+   একজন মানুষ। বামে এগোন।"*) or two or more people close in the path (*"Careful! People ahead. Go
+   right."*, *"সাবধান! সামনে অনেক মানুষ। ডানে এগোন।"*), with the free side, or *"Stand still."* when
+   people block both sides. Further away they see the user and make way.
+2. **The vision-language model** about a second after each look, for what the detector does not know: walls, stairs,
+   steps, doors (a closed one ahead is a warning), poles, holes, kerbs. It names only what is ahead,
+   plus a door or stairs at the side: *"Ahead, sink."*, *"Path clear, walk straight."* (*"পথ পরিষ্কার,
+   সোজা হাঁটুন।"*), *"Stop! Wall ahead. Go right."* (*"থামুন! সামনে দেয়াল। ডানে এগোন।"*).
 
-The user can ask anything at the same time (*"what colour is the car?"*, *"what kind of dog is it?"*,
-*"what am I looking at?"*): questions go first, guidance waits. While the phone is still speaking an
-answer, calm guidance updates wait too; only warnings interrupt. Without the detector (not installed,
+Everything is said in a few words, because a long sentence is still playing when the walker has
+already moved on (a blind tester asked for exactly this). Guidance is spoken sentence by sentence, and
+the parts it says again and again are made into sound when guiding starts, so they play at once.
+
+The user can ask anything at the same time, without "Hey Argus" while guiding (*"where am I?"*, *"am I
+in the bathroom?"*, *"আমি কি বাথরুমে?"*, *"what colour is the car?"*): questions go first, and calm
+guidance keeps quiet while the phone hears the user talking (`user_speaking`) and while it is still
+speaking an answer; only warnings interrupt. *"Where am I?"* names the room with one short look.
+*"Am I through the door?"* (*"আমি কি দরজা পার হয়েছি?"*) looks for the door: *"Not yet. Door a little to
+your left, three steps."*, *"You are at the door."* or *"No door in front of you. You are in the
+kitchen."*
+
+The small model mixes up left and right, so a side is never taken from its answer alone: for a door,
+a door handle or stairs at the side, and for things the finder looks for, each half of the picture is
+asked *"Is there a door handle in this photo?"* and the side is said only when one half says yes
+(*"Stop! Closed door ahead. Handle on your right."*). A new calm line comes at most 3 s after the last
+one (`ARGUS_GUIDE_CALM_GAP`), the same one at most every 6 s, which leaves quiet gaps for questions.
+
+**Where the user is** (`src/argus_scene.py`). ARGUS keeps track of the place the camera shows: a short
+look (*"Which room or place is this?"*) every 6 s while guiding and before a walking or crossing question
+when the last look is old, checked against the detector (a bed, sofa, TV or toilet means inside; a car,
+bus, truck, motorbike or traffic light means a road may be near, and that always wins). Indoors there is
+no road, car or crossing talk: *"Is it safe to cross?"* in a bedroom gets *"You are indoors, in the
+bedroom. There is no road here."*, answers leave out sentences about roads and traffic, guidance leaves
+out roads and cars the model imagined, and the detector's *"Car coming"* is not said when both the model
+and the detector see a room (a car on a TV). Guidance says where the walker is when it starts and when the
+place changes: *"You are indoors, in the bedroom."*, *"Now in the kitchen."*, *"Now outside."* Stepping
+out counts at once and is told even during a warning (*"Stop! Car ahead. Go right. Now by a road."*); a new
+room needs two of the last three looks, and while the newest look sees another room (walking from one room
+into the next) answers say just *"You are indoors."*
+
+**How fast guidance is.** ARGUS looks again about a second after each look (`ARGUS_GUIDE_INTERVAL`,
+was 2.5 s), stops the model as soon as the three parts are written, and drops a calm line whose picture
+is more than 3 s old when it is ready, or 4.5 s old when its voice is ready (`ARGUS_GUIDE_STALE`,
+`ARGUS_GUIDE_LATE`); warnings are always said. Each line's time from the camera picture to its voice is in
+the PC's log as `[GUIDE TIMING]`, and the phone and the dashboard show it as **Guide** while guiding.
+Calm lines wait until ARGUS stops talking, so the whole how-to (*"Hold the camera at chest height..."*,
+about 7 s in Bangla) is said only the first time (again after half an hour); after that guiding starts
+with just *"Guiding you."*
+
+On the phone, a phrase that starts while ARGUS's own voice is playing on the loudspeaker is taken as
+ARGUS's echo and dropped, unless it has *"Hey Argus"* in it, or is the user's own *"stop"* or *"torch
+on"*. With earphones nothing is dropped. So: ask in ARGUS's pauses, or say *"Hey Argus"* first. The PC
+checks again: a question heard without *"Hey Argus"* that is made of what ARGUS sent that phone to say in
+the last 12 s, in ARGUS's word order (a sound off counts: *"সামনে মেশিন"* for *"সামনে বেসিন"*), is not
+taken, and ARGUS keeps talking (the phone shows why). A question word ARGUS didn't say (*"কি"*, *"কে"*,
+*"কোথায়"*, *"what"*, *"is"*) means it is the user's, so *"সামনে কে?"* right after *"সামনে টেবিল।"* and
+*"দরজা খোলা না বন্ধ?"* after *"সামনে খোলা দরজা।"* go through. Typed questions, questions after *"Hey
+Argus"* and the question right after a bare *"Hey Argus"* are never dropped.
+
+Without the detector (not installed,
 or `ARGUS_OBSTACLES=0`) guidance still works with the vision model alone, just slower to warn.
 Install it once: on Linux `setup_linux.sh` does it; on Windows run `python install_obstacles.py`
 (a plain `pip install ultralytics` can replace the CUDA PyTorch with a slow CPU one). The weights
@@ -263,15 +316,21 @@ Install it once: on Linux `setup_linux.sh` does it; on Windows run `python insta
 **Finding things at home.** *"Where is the door?"*, *"where is the fan switch?"*, *"find my glass of
 water"*, *"take me to the window"*, or in Bangla *"দরজা কোথায়?"*, *"ফ্যানের সুইচটা কোথায়?"*, *"আমার চশমা
 খুঁজে দাও"*, *"আমাকে জানলার কাছে নিয়ে চলো"*. ARGUS answers with the direction, the height, the distance
-in steps and what it is next to: *"The fan switch is a little to your right, at chest height, about
-three steps away. It is next to the door. Turn a little to your right, then walk slowly toward it."*
-If it is not in view: *"Turn slowly to your right, and I will tell you when I see it."* Then it keeps
-telling the user every 2 seconds while they turn or walk, until the thing is within arm's reach
-(*"Reach out slowly, it is right in front of you."*), the user says *"found it"* / *"পেয়েছি"* or
+in steps and what it is next to, in a few words: *"Fan switch a little to your right, three steps. Next
+to the door. Turn a little right."* (*"ফ্যানের সুইচ একটু ডানে, তিন কদম। দরজার পাশে। একটু ডানে ঘুরুন।"*).
+If it is not in view: *"Can't see the fan switch yet. Turn slowly right."* Then it keeps
+telling the user every 2 seconds while they turn or walk, until the thing is within reach
+(*"Reach out, it is right there."*), the user says *"found it"* / *"পেয়েছি"* or
 *"stop guiding"*, or a minute passes. Started during walking guidance, guidance carries on afterwards.
 Chairs, cups, bottles, phones, beds, sofas, tables, TVs, laptops, sinks and fridges are located by
 the detector (fast and exact); doors, windows, switches and everything else by the vision model.
 Common household things in Bangla work offline; anything else is translated online.
+
+**How far is it?** *"How far is the PC?"*, *"how much distance to the PC from me?"*, *"পিসিটা আমার থেকে কত
+দূরে?"*, *"আমি দরজা থেকে কত দূরে?"*: one look, no finding mode: *"PC about two meters away, three steps, a
+little to your left."* (*"পিসি প্রায় দুই মিটার দূরে, তিন কদম, একটু বামে।"*). For things the detector knows,
+the distance comes from the thing's usual size (a monitor is about 0.4 m tall) and its size in the
+picture; for the rest, from the vision model's guess in steps.
 
 **Lights off.** Blind users often leave the lights off. When the picture is nearly black, ARGUS says
 *"It is too dark for me to see. Turn on the room light, or say torch on."* instead of guessing, and
