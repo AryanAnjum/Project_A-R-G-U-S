@@ -3798,7 +3798,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-11-30 surroundings build 2"
+ARGUS_BUILD = "2026-12-04 walk build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "

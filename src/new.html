@@ -523,7 +523,7 @@ function setConnected(ok) {
 const HANDLERS = {
   hello(d) {
     $("gpuLabel").textContent = `${d.gpu_name} · ${d.vram_total} GB`;
-    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-11-30 surroundings build`);
+    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-12-04 walk build`);
     if (d.language) languageState(d.language);
     if (d.max_image_px) state.maxPx = d.max_image_px;
     if (d.ocr_max_px) state.ocrPx = d.ocr_max_px;
