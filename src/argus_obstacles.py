@@ -24,7 +24,16 @@ corridor) counts as "in the path". People are warned about only when very close:
 ahead ("Stop! Person ahead. Go left."), or two or more people close in the path, a crowd ("Careful! People
 ahead. Go right."). Further away they see the user coming and make way.
 
-Needs the `ultralytics` package. Without it ARGUS works as before, with the model-based guidance only.
+A depth model (argus_depth) runs on the same pictures. It sees what the detector has no class for: a pole,
+a pillar, a wall, a glass door, the counter of a stall. With it, "close in the path" comes from depth (how
+far things really are), and the detector only names what is there ("Person ahead." instead of "Obstacle
+ahead."). People get a moment to step aside: "Stop! Person ahead." first, and only if they are still there
+about two seconds later, "Go left." Stairs are told by the vision-language model ("Careful! Stairs ahead,
+going down."), and while the walker is on or by stairs, walls and railings close by are expected and not
+warned about.
+
+Needs the `ultralytics` package for the detector. Without it (and without the depth model) ARGUS works as
+before, with the model-based guidance only.
 
 Settings (environment variables):
     ARGUS_OBSTACLES        1 (default) or 0 to switch the detector off
@@ -32,11 +41,13 @@ Settings (environment variables):
     ARGUS_OBSTACLE_CONF    minimum confidence, default 0.45
 """
 import os
+import re
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 
+import argus_depth
 import argus_scene
 
 ENABLED = os.getenv("ARGUS_OBSTACLES", "1") != "0"
@@ -182,26 +193,79 @@ def way_around(target, dets, keep=None):
     return STAND_STILL
 
 
+PERSON_WAIT_S = 2.0     # "Stop! Person ahead." and, if they are still there this much later, which way to go
+PERSON_AGAIN_S = 12.0   # still walking behind the same person: say it again at most this often
+HINT_FRESH_S = 4.0      # the vision-language model's word for what is ahead counts for this long
+NEAR_PERSON_M = 1.8     # people move out of the way: warn about them only this close
+AHEAD_GAP_S = 1.5       # depth model: the way ahead clear this long ends one encounter (the next is new)
+STOP_M = 1.5            # depth model: "Stop!" this close, "Careful!" further away
+AHEAD = "ahead"         # depth model: the key for the thing close in the way, whatever it is named
+# Words the vision-language model uses for what is ahead -> the word ARGUS says when the depth model finds
+# that thing close in the path (the detector names people, chairs, tables, benches... itself).
+NEAR_WORDS = [
+    (r"glass doors?|glass wall|glass panel|glass", "glass door"),
+    (r"closed (?:door|gate)|doors?|doorway|gate", "door"),
+    (r"pillars?|columns?", "pillar"),
+    (r"poles?|posts?|lamp ?posts?|bollards?|pipes?", "pole"),
+    (r"walls?", "wall"),
+    (r"tree trunks?|trees?", "tree"),
+    (r"stalls?|counters?|kiosks?|booths?|shops?|stores?|carts?|food cart", "stall"),
+    (r"tables?|desks?", "table"),
+    (r"benches?", "bench"),
+    (r"chairs?|stools?|seats?", "chair"),
+    (r"railings?|handrails?|fences?|barriers?|barricades?", "railing"),
+    (r"bins?|dustbins?|trash cans?|garbage", "dustbin"),
+    (r"boxes|box|cartons?", "box"),
+    (r"plants?|plant pots?|flower pots?|pots?", "plant pot"),
+    (r"signs?|signboards?|boards?|banners?|posters?|stands?|standees?|screens?|displays?", "board"),
+    (r"cars?|vehicles?|jeeps?|vans?", "car"),
+    (r"rickshaws?|cngs?", "rickshaw"),
+    (r"motorbikes?|motorcycles?|scooters?", "motorbike"),
+    (r"bicycles?|bikes?|cycles?", "bicycle"),
+]
+_NEAR_RX = [(re.compile(rf"\b(?:{rx})\b", re.IGNORECASE), word) for rx, word in NEAR_WORDS]
+_LOW_THINGS = {"table", "bench", "chair", "box", "plant pot", "dustbin"}
+PERSON_WORDS = re.compile(r"\b(?:people|persons?|man|men|woman|women|boys?|girls?|child|children|kids?|students?|"
+                          r"crowd|group|someone|somebody|pedestrians?|guard|lady|ladies|gentleman)\b", re.IGNORECASE)
+
+
+def near_word(text):
+    """The thing the vision-language model named ("a metal pole", "glass door") -> what to call it close
+    by ("pole", "glass door"), or None."""
+    for rx, word in _NEAR_RX:
+        if rx.search(text or ""):
+            return word
+    return None
+
+
 class Assessor:
-    """Turns the detections of each picture into at most one spoken warning. Keeps a little history:
-    an obstacle has to be seen in two of the last three pictures (one stray box says nothing), and a
-    vehicle counts as coming toward the user when its box grows quickly."""
+    """Turns each picture's detections (and depth view) into at most one spoken warning. Keeps a little
+    history: something has to be close in two of the last three pictures (one odd picture says nothing),
+    and a vehicle counts as coming toward the user when its box grows quickly."""
 
     def __init__(self):
-        self.recent = deque(maxlen=3)        # per picture: the set of names close and in the path
+        self.recent = deque(maxlen=3)        # per picture: the set of names close and in the path (detector)
+        self.near_hist = deque(maxlen=3)     # per picture: the depth model saw something near in the path
         self.vehicles = deque(maxlen=12)     # (time, name, area) of vehicles near the middle
         self.last = {}                       # name -> (time, level, how many times) of its warnings
         self.seen_at = {}                    # name -> when it was last close and in the path
         self.side = {}                       # name -> "left" / "right" said last time
+        self.person = None                   # the person (or people) close ahead right now
         self.finding = False                 # looking for something: the user turns on the spot
+        self.hint = ("", 0.0)                # the vision-language model's word for what is ahead, and when
+        self.stairs_until = 0.0              # on or by stairs until then: walls and railings are expected
         self._undo = None
 
     def reset(self):
         self.recent.clear()
+        self.near_hist.clear()
         self.vehicles.clear()
         self.last.clear()
         self.seen_at.clear()
         self.side.clear()
+        self.person = None
+        self.hint = ("", 0.0)
+        self.stairs_until = 0.0
 
     def _repeat(self, name, level, now, backoff=True):
         """True when this warning was said too recently. While the same thing stays close, the warnings
@@ -209,7 +273,7 @@ class Assessor:
         when, before, count = self.last.get(name, (0.0, 0, 0))
         gap = REPEAT_S * min(max(count, 1), 3) if backoff else REPEAT_S
         if level > before or now - when >= gap:
-            self._undo = (name, self.last.get(name), self.side.get(name))
+            self._undo = (name, self.last.get(name), self.side.get(name), self.person and dict(self.person))
             self.last[name] = (now, level, count + 1)
             return False
         return True
@@ -219,7 +283,7 @@ class Assessor:
         so it is said as soon as there is room."""
         if not self._undo:
             return
-        name, last, side = self._undo
+        name, last, side, person = self._undo
         self._undo = None
         if last is None:
             self.last.pop(name, None)
@@ -229,17 +293,28 @@ class Assessor:
             self.side.pop(name, None)
         else:
             self.side[name] = side
+        self.person = person
 
-    def assess(self, dets, now=None):
-        """Returns (text, kind) for a warning to speak now, or None. kind is "vehicle", "stop" (about one
-        step away) or "obstacle"."""
-        now = time.time() if now is None else now
-        self._undo = None
-        everyone = [d for d in dets if (d.name in OBSTACLES or d.name == "person") and d.conf >= WARN_CONF]
-        crowd = people_ahead(dets)
-        dets = [d for d in dets if d.name in OBSTACLES and d.conf >= WARN_CONF]
+    def not_said(self):
+        """A warning was dropped before it was heard (its picture was too old by then): the thing is warned
+        about again from the next picture that still shows it, keeping the side said before."""
+        self.last.clear()
+        if self.person:
+            self.person = None
 
-        # A vehicle near the middle whose box grew by a third within about a second and a half
+    def _forget(self, now):
+        for name, t in list(self.seen_at.items()):
+            if name == AHEAD and now - t > AHEAD_GAP_S:
+                self.last.pop(name, None)  # the way was clear for a moment: the next thing is a new warning
+            if now - t > FORGET_S:
+                del self.seen_at[name]
+                self.last.pop(name, None)
+                self.side.pop(name, None)  # (the side is kept a little longer, so it does not flip)
+        if self.person and now - self.person["last"] > FORGET_S:
+            self.person = None
+
+    def _coming(self, dets, now):
+        """A vehicle near the middle whose box grew by a third within about a second and a half."""
         for d in dets:
             name = OBSTACLES[d.name]
             if name in VEHICLES and 0.15 <= d.cx <= 0.85:
@@ -251,19 +326,97 @@ class Assessor:
             if len(areas) >= 3 and areas[-1][1] >= 0.02 and areas[-1][1] >= 1.33 * min(a for _, a in areas[:-1]) \
                     and areas[-1][0] - areas[0][0] >= 0.4:
                 if not self._repeat(name + " coming", 1, now, backoff=False):
-                    return coming(name), "vehicle"
+                    return coming(name)
+        return None
 
-        close = [d for d in dets if in_path(d) and nearness(d)]
+    def _name_near(self, view, dets, depth, now):
+        """What the near thing the depth model found is: from the detector's boxes over it (at about the same
+        distance), else the vision-language model's word for what is ahead, else its shape."""
+        span = max(view.x1 - view.x0, 0.02)
+        over = []
+        for d in dets:
+            if d.conf < WARN_CONF or d.y2 < 0.45 or (d.name not in OBSTACLES and d.name != "person"):
+                continue
+            overlap = max(0.0, min(d.x2, view.x1) - max(d.x1, view.x0))
+            if overlap < 0.3 * min(span, d.x2 - d.x1) and not view.x0 <= d.cx <= view.x1:
+                continue
+            if depth is not None:  # the box must be about as close as what the depth model found
+                close = argus_depth.box_depth(depth, d.x1, d.x2, d.y1, d.y2)
+                if argus_depth.Z_REF / max(close, 1e-3) > view.dist * 1.6 + 0.5:
+                    continue
+            over.append(d)
+        people = [d for d in over if d.name == "person" and d.y2 - d.y1 >= PERSON_MIN_H]
+        if people:
+            return "people" if len(people) >= 2 else "person"
+        things = [d for d in over if d.name in OBSTACLES]
+        if things:
+            return OBSTACLES[max(things, key=lambda d: d.area).name]
+        word, at = self.hint
+        if word and now - at <= HINT_FRESH_S:
+            if not (view.narrow and word in _LOW_THINGS):  # a thin upright thing is not a table
+                return word
+        return "pole" if view.narrow else "obstacle"
+
+    def assess(self, dets, now=None, view=None, depth=None):
+        """Returns (text, kind) for a warning to speak now, or None. kind is "vehicle", "stop" (close in the
+        path), "obstacle" (two or three steps away, detector only) or "follow" (which way to go around a
+        person who is still there; it belongs to the warning before it)."""
+        now = time.time() if now is None else now
+        self._undo = None
+        everyone = [d for d in dets if (d.name in OBSTACLES or d.name == "person") and d.conf >= WARN_CONF]
+        things = [d for d in dets if d.name in OBSTACLES and d.conf >= WARN_CONF]
+        said = self._coming(things, now)
+        if said:
+            return said, "vehicle"
+
+        if view is not None:  # the depth model decides what is close in the path
+            near = bool(view.ok and view.near)
+            self.near_hist.append(near)
+            name = None
+            if near and sum(self.near_hist) >= 2:
+                name = self._name_near(view, dets, depth, now)
+                if name in ("person", "people"):
+                    if view.dist > NEAR_PERSON_M:
+                        name = None
+                elif now < self.stairs_until:
+                    name = None  # on or by stairs: the wall and the railing beside the walker are expected
+                if name and self.finding and view.dist > 1.2:
+                    name = None  # turning on the spot to find something: only what is about one step away
+            # Whatever it is named (the name can change from picture to picture: "obstacle", then "pole"),
+            # it is one thing in the way until the way ahead is clear again: one warning, one side.
+            key = name if name in ("person", "people") else AHEAD
+            if name:
+                self.seen_at[key] = now
+            self._forget(now)
+            if name is None:
+                if self.person and now - self.person["last"] > 1.0:
+                    self.person = None  # the person stepped aside
+                return None
+            side = argus_depth.free_side(view, self.side.get(key))
+            how = GO_LEFT if side == "left" else GO_RIGHT if side == "right" else STAND_STILL
+            if key != AHEAD:
+                return self._person(name, how, now)
+            if self._repeat(AHEAD, 2, now):
+                return None
+            stop = view.dist <= STOP_M
+            if name in ("door", "glass door"):
+                return warning("Stop!" if stop else "Careful!", name, "Reach for the handle."), \
+                    "stop" if stop else "obstacle"
+            self.side[AHEAD] = side
+            return warning("Stop!" if stop else "Careful!", name, how), "stop" if stop else "obstacle"
+
+        # the detector alone
+        crowd = people_ahead(dets)
+        close = [d for d in things if in_path(d) and nearness(d)]
         if crowd is not None:
             close.append(crowd[1])  # a person about one step ahead, or a crowd close in the path
         self.recent.append({OBSTACLES.get(d.name, d.name) for d in close})
         for d in close:
             self.seen_at[OBSTACLES.get(d.name, d.name)] = now
-        for gone in [n for n, t in self.seen_at.items() if now - t > FORGET_S]:
-            del self.seen_at[gone]
-            self.last.pop(gone, None)
-            self.side.pop(gone, None)
+        self._forget(now)
         if not close:
+            if self.person and now - self.person["last"] > 1.0:
+                self.person = None
             return None
         # the closest one: the biggest box among the nearest level
         target = max(close, key=lambda d: (nearness(d), d.area))
@@ -276,11 +429,29 @@ class Assessor:
             return None  # two or three steps away: only when it is straight ahead in three pictures running
         if self.finding and level < 2:
             return None  # turning on the spot to find something: only "Stop!" when about one step away
+        how = way_around(target, [d for d in everyone if not _inside(d, target)], self.side.get(name))
+        if name in ("person", "people"):
+            return self._person(name, how, now)
         if self._repeat(name, level, now):
             return None
-        how = way_around(target, [d for d in everyone if not _inside(d, target)], self.side.get(name))
         self.side[name] = "left" if "left" in how else "right" if "right" in how else None
         return warning("Stop!" if level == 2 else "Careful!", name, how), "stop" if level == 2 else "obstacle"
+
+    def _person(self, name, how, now):
+        """People step aside by themselves: "Stop! Person ahead." first, then only if they are still there
+        about two seconds later, which way to go ("Go left."), keeping that side."""
+        p = self.person
+        if p is None or now - p["at"] > PERSON_AGAIN_S:
+            self._undo = (name, self.last.get(name), self.side.get(name), p and dict(p))
+            self.person = {"at": now, "last": now, "side_said": False, "name": name}
+            return f"Stop! {name[:1].upper() + name[1:]} ahead.", "stop"
+        p["last"] = now
+        if p["side_said"] or now - p["at"] < PERSON_WAIT_S:
+            return None
+        self._undo = (name, self.last.get(name), self.side.get(name), dict(p))
+        p["side_said"] = True
+        self.side[name] = "left" if "left" in how else "right" if "right" in how else None
+        return how, "follow"
 
 
 def _inside(d, box):
@@ -387,9 +558,10 @@ def findable_classes(target):
 
 
 class ObstacleWatcher:
-    """Runs the detector on the newest picture of the camera being watched, in its own thread."""
+    """Runs the detector and the depth model on the newest picture of the camera being watched, in its own
+    thread."""
 
-    def __init__(self, on_warning, models_dir, on_state=None):
+    def __init__(self, on_warning, models_dir, on_state=None, on_depth_state=None):
         self.on_warning = on_warning      # on_warning(text, kind)
         self.on_state = on_state or (lambda state: None)
         self.models_dir = models_dir
@@ -409,11 +581,17 @@ class ObstacleWatcher:
         self._lock = threading.Lock()
         self._model_lock = threading.Lock()
         self._loader = None
+        self.depth = argus_depth.DepthModel(on_depth_state)
+        self.last_view = None             # the depth model's view of the newest picture
+        self.last_depth = None
+        self.last_view_at = 0.0
+        self.people_at = 0.0              # when people were last seen in or near the path (calm guidance)
         threading.Thread(target=self._loop, daemon=True, name="argus-obstacles").start()
 
     # -- model --------------------------------------------------------------
     def load(self):
-        """Load the detector in the background (once). Safe to call often."""
+        """Load the detector and the depth model in the background (once). Safe to call often."""
+        self.depth.load()
         if not ENABLED or self.model is not None or (self._loader and self._loader.is_alive()):
             return
         self._loader = threading.Thread(target=self._load, daemon=True, name="argus-obstacles-load")
@@ -512,6 +690,29 @@ class ObstacleWatcher:
         now = time.time()
         return any(n in classes and now - t <= window for n, t in list(self.seen_names.items()))
 
+    def path_state(self, max_age=1.5):
+        """For calm guidance: "people" (people in or near the path), "blocked" (something in the way within
+        about four metres), "clear" (nothing for about four metres), or None when it can't tell (no depth
+        model or no recent picture). "Path clear, walk straight." is only said when this says "clear"."""
+        now = time.time()
+        if self.watching and now - self.people_at <= max_age:
+            return "people"
+        view = self.last_view
+        if view is None or not self.watching or now - self.last_view_at > max_age or not view.ok:
+            return None
+        return "clear" if view.clear else "blocked"
+
+    def vlm_hint(self, ahead_text):
+        """The vision-language model's description of what is ahead: its word names what the depth model
+        finds close ("Stop! Pillar ahead." instead of "Obstacle ahead.")."""
+        word = near_word(ahead_text)
+        if word:
+            self.assessor.hint = (word, time.time())
+
+    def set_stairs(self, seconds):
+        """On or by stairs for a while: the wall and the railing beside the walker are not warned about."""
+        self.assessor.stairs_until = max(self.assessor.stairs_until, time.time() + seconds)
+
     def set_finding(self, on):
         """While looking for something, only warn about what is about one step away."""
         self.assessor.finding = bool(on)
@@ -529,9 +730,14 @@ class ObstacleWatcher:
         with self._lock:
             self._frame = None
 
+    @property
+    def ready(self):
+        """The detector or the depth model (or both) can check pictures."""
+        return self.model is not None or self.depth.ready
+
     def push(self, frame):
         """A new picture from the watched camera (the newest one wins)."""
-        if not self.watching or self.model is None:
+        if not self.watching or not self.ready:
             return
         with self._lock:
             self._frame = frame
@@ -556,7 +762,20 @@ class ObstacleWatcher:
                 dets = self.detect(frame)
                 self.last_dets, self.last_at = dets, time.time()
                 self.note_seen(dets, self.last_at)
-                found = self.assessor.assess(dets)
+                if any(d.name == "person" and d.conf >= WARN_CONF and d.y2 - d.y1 >= 0.18 and d.x2 >= 0.25
+                       and d.x1 <= 0.75 for d in dets):
+                    self.people_at = self.last_at
+                depth = view = None
+                if self.depth.ready:
+                    try:
+                        depth = self.depth.estimate(frame)
+                        self.depth.failures = 0
+                    except Exception as exc:  # (out of graphics memory...): the detector goes on alone
+                        self.depth.failed(exc)
+                    if depth is not None:
+                        view = argus_depth.analyze(depth, frame.shape[1] / frame.shape[0])
+                        self.last_depth, self.last_view, self.last_view_at = depth, view, time.time()
+                found = self.assessor.assess(dets, view=view, depth=depth)
             except Exception as exc:
                 print(f"[OBSTACLES] Detection failed: {type(exc).__name__}: {exc}")
                 continue

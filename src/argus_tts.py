@@ -24,6 +24,7 @@ PC or sends them to the phone.
 """
 
 import asyncio
+import hashlib
 import io
 import os
 import threading
@@ -214,11 +215,13 @@ def _edge_bn(text, rate):
         pool.shutdown(wait=False)  # a stalled request finishes (or fails) on its own
 
 
-def _bangla(text, rate):
+def _bangla(text, rate, offline_ok=True):
     """Bangla: the online Edge voice first (it sounds better and is faster), the offline MMS voice when
     there is no internet. "No audio was received" is about that one sentence (the service sometimes
     refuses a text), so it is tried once more and only that sentence uses the offline voice. A network
-    failure switches to the offline voice for EDGE_RETRY_S, then the online voice is tried again."""
+    failure switches to the offline voice for EDGE_RETRY_S, then the online voice is tried again.
+    offline_ok=False (calm walking guidance): no offline voice; raise instead, and the line is left out. A
+    walk test heard a different voice for a few seconds in the middle of the guidance, again and again."""
     global _edge_down_until, _edge_failures
     start = time.time()
     if BN_ENGINE != "mms" and time.time() >= _edge_down_until:
@@ -244,6 +247,8 @@ def _bangla(text, rate):
                          f"offline voice for {int(_edge_down_until - time.time())} s, then online again. "
                          "If this PC has internet, run: pip install -U edge-tts"))
                 break
+    if not offline_ok:
+        raise RuntimeError("the online Bangla voice is not available now (left out, no other voice)")
     start = time.time()
     audio = _mms_wav(text, rate)
     print(f"[TTS] Bangla voice: offline, {int((time.time() - start) * 1000)} ms")
@@ -251,26 +256,87 @@ def _bangla(text, rate):
 
 
 # Sentences ARGUS says again and again ("সামনের পথ পরিষ্কার।", "Torch on.", the same guidance while standing
-# still) are made into sound once: the online voice takes 1-2 s per sentence.
+# still) are made into sound once: the online voice takes 1-3.5 s per sentence. Short Bangla sentences from
+# the online voice are also kept on disk (models/voice_cache), so after the first run every walking-guidance
+# line plays at once, in the same voice, with or without internet.
 _AUDIO_CACHE = {}
-_AUDIO_CACHE_MAX = 300
+_AUDIO_CACHE_MAX = 600
 _audio_cache_lock = threading.Lock()
+CACHE_DIR = os.getenv("ARGUS_VOICE_CACHE", os.path.join(DATA_ROOT, "models", "voice_cache"))
+DISK_CACHE_MAX_CHARS = 60
+_live = [0]                   # sentences being made for someone right now (the warm-up waits for them)
+_live_lock = threading.Lock()
 
 
-def synthesize(text, lang="en", rate="+8%"):
-    """Return (audio_bytes, mime_type) for text, or raise if no engine could speak it."""
+def _disk_path(text, lang, rate):
+    voice = VOICES.get(lang, VOICES["en"])[1]
+    digest = hashlib.sha1(f"{voice}|{rate}|{text}".encode("utf-8")).hexdigest()[:24]
+    return os.path.join(CACHE_DIR, voice, digest + ".mp3")
+
+
+def _disk_get(text, lang, rate):
+    if lang != "bn" or VOICES["bn"][0] or len(text) > DISK_CACHE_MAX_CHARS:
+        return None
+    try:
+        with open(_disk_path(text, lang, rate), "rb") as f:
+            data = f.read()
+        return (data, "audio/mpeg") if data else None
+    except OSError:
+        return None
+
+
+def _disk_put(text, lang, rate, result):
+    audio, mime = result
+    if lang != "bn" or VOICES["bn"][0] or mime != "audio/mpeg" or not audio or len(text) > DISK_CACHE_MAX_CHARS:
+        return  # only the online voice's Bangla (the offline voice is a different voice)
+    path = _disk_path(text, lang, rate)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(audio)
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"[TTS] Could not keep the voice on disk ({type(exc).__name__}: {exc}).")
+
+
+def _remember(key, result):
+    with _audio_cache_lock:
+        _AUDIO_CACHE[key] = result
+        while len(_AUDIO_CACHE) > _AUDIO_CACHE_MAX:
+            _AUDIO_CACHE.pop(next(iter(_AUDIO_CACHE)))
+
+
+def cached(text, lang="en", rate="+8%"):
+    """The sound for a sentence if it was made before (in memory or on disk), else None."""
     key = (text, lang, rate)
     with _audio_cache_lock:
         hit = _AUDIO_CACHE.pop(key, None)
         if hit is not None:
             _AUDIO_CACHE[key] = hit  # most recently used last
             return hit
-    result = _synthesize(text, lang, rate)
-    if len(text) <= 300:
-        with _audio_cache_lock:
-            _AUDIO_CACHE[key] = result
-            while len(_AUDIO_CACHE) > _AUDIO_CACHE_MAX:
-                _AUDIO_CACHE.pop(next(iter(_AUDIO_CACHE)))
+    hit = _disk_get(text, lang, rate)
+    if hit is not None:
+        _remember(key, hit)
+    return hit
+
+
+def synthesize(text, lang="en", rate="+8%", offline_ok=True):
+    """Return (audio_bytes, mime_type) for text, or raise if no engine could speak it. offline_ok=False: no
+    offline Bangla voice for this sentence (raise instead)."""
+    hit = cached(text, lang, rate)
+    if hit is not None:
+        return hit
+    with _live_lock:
+        _live[0] += 1
+    try:
+        result = _synthesize(text, lang, rate, offline_ok)
+    finally:
+        with _live_lock:
+            _live[0] -= 1
+    if len(text) <= 300 and (lang != "bn" or result[1] == "audio/mpeg" or VOICES["bn"][0]):
+        _remember((text, lang, rate), result)  # (the offline voice's Bangla isn't kept: next time, online)
+        _disk_put(text, lang, rate, result)
     return result
 
 
@@ -278,42 +344,47 @@ _warm_lock = threading.Lock()
 
 
 def warm(texts, lang="en", rate="+8%"):
-    """Make short sentences that are said again and again ("থামুন!", "সামনে দেয়াল।") into sound in the
-    background, so the first warning starts at once too. Stops at the first failure (no internet)."""
+    """Make the sentences said again and again ("থামুন!", "সামনে দেয়াল।") into sound in the background and
+    keep them, so even the first warning starts at once. Sentences made before are read from disk. Waits
+    while a sentence is being made for someone (it must not hold that up); stops at the first failure."""
     def run():
         if not _warm_lock.acquire(blocking=False):
             return  # already warming
+        made = 0
         try:
             for text in texts:
-                key = (text, lang, rate)
-                with _audio_cache_lock:
-                    if key in _AUDIO_CACHE:
-                        continue
+                if cached(text, lang, rate) is not None:
+                    continue
+                while _live[0] > 0:
+                    time.sleep(0.1)
                 try:
                     if lang == "bn" and not VOICES["bn"][0]:
                         # online voice only: the offline one runs on the processor and would hold up
-                        # the sentences being said right now
+                        # the sentences being said right now, and it is a different voice
                         if BN_ENGINE == "mms" or time.time() < _edge_down_until:
                             return
                         result = _edge_bn(text, rate), "audio/mpeg"
                         if not result[0]:
                             return
-                        with _audio_cache_lock:
-                            _AUDIO_CACHE[key] = result
+                        _remember((text, lang, rate), result)
+                        _disk_put(text, lang, rate, result)
                     else:
                         synthesize(text, lang, rate)
+                    made += 1
                 except Exception as exc:
                     print(f"[TTS] Could not prepare \"{text}\" ({type(exc).__name__}); later sentences are made when said.")
                     return
         finally:
+            if made:
+                print(f"[TTS] {made} guidance sentences made into sound and kept.")
             _warm_lock.release()
 
     threading.Thread(target=run, daemon=True, name="tts-warm").start()
 
 
-def _synthesize(text, lang, rate):
+def _synthesize(text, lang, rate, offline_ok=True):
     if lang == "bn" and not VOICES["bn"][0]:
-        return _bangla(text, rate)
+        return _bangla(text, rate, offline_ok)
     if ENGINE == "piper":
         try:
             voice = _load_piper(lang)

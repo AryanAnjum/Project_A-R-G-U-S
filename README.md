@@ -200,7 +200,7 @@ translated into Bangla (or English, with English chosen).
 | Say | What happens |
 | --- | --- |
 | *"Hey Argus"* / *"হেই আর্গাস"* and a question in Bangla | the question is translated to English for the model, the answer is spoken in Bangla |
-| *"পথ দেখাও"* / *"আমাকে গাইড করো"* | walking guidance starts |
+| *"পথ দেখাও"* / *"আমাকে গাইড করো"* / *"গাইড"* / *"guide me"* | walking guidance starts |
 | *"গাইড বন্ধ করো"* / *"আমি পৌঁছে গেছি"* | walking guidance stops |
 | *"দরজা কোথায়?"* / *"ফ্যানের সুইচটা কোথায়?"* | finds it and guides the user to it (see *Blind guide*) |
 | *"পেয়েছি"* | stops looking for it |
@@ -238,24 +238,42 @@ MediaPipe holistic model. After that everything runs offline. The Piper voices g
 Made to be used by a blind person with the phone hanging on the chest (back camera looking ahead)
 and earphones. Everything works by voice, in Bangla or English.
 
-**Walking guidance** (*"guide me"*, *"পথ দেখাও"*) has two layers:
+**Walking guidance** (*"guide me"*, *"guide"*, *"পথ দেখাও"*, *"গাইড"*) has three layers:
 
-1. **Fast obstacle warnings** (`src/argus_obstacles.py`). A small object detector (YOLO11s, COCO
-   classes) checks every camera picture, about 5 times a second, about 10 ms each on the GPU. It
-   warns only about things that are close *and* in the walking path (chairs, tables, sofas, beds,
-   benches, plant pots, bicycles, motorbikes, cars, buses, dogs, cats, cows, goats...), and only after
-   seeing them in two pictures in a row: *"Careful! Chair ahead. Go left."* (*"সাবধান! সামনে চেয়ার।
-   বামে এগোন।"*). It picks the side that is free; when both sides are blocked it says *"Stand still."*,
-   and it starts with *"Stop!"* when the thing is very close. A car, bus or motorbike that grows quickly
-   in the picture is coming closer: *"Stop! Car coming. Stand still."* People are warned about only
-   when very close: one person about one step ahead (*"Stop! Person ahead. Go left."*, *"থামুন! সামনে
-   একজন মানুষ। বামে এগোন।"*) or two or more people close in the path (*"Careful! People ahead. Go
-   right."*, *"সাবধান! সামনে অনেক মানুষ। ডানে এগোন।"*), with the free side, or *"Stand still."* when
-   people block both sides. Further away they see the user and make way.
-2. **The vision-language model** about a second after each look, for what the detector does not know: walls, stairs,
-   steps, doors (a closed one ahead is a warning), poles, holes, kerbs. It names only what is ahead,
-   plus a door or stairs at the side: *"Ahead, sink."*, *"Path clear, walk straight."* (*"পথ পরিষ্কার,
-   সোজা হাঁটুন।"*), *"Stop! Wall ahead. Go right."* (*"থামুন! সামনে দেয়াল। ডানে এগোন।"*).
+1. **Depth warnings** (`src/argus_depth.py`). A small depth model (Depth Anything V2 Small, about 100 MB,
+   about 15 ms a picture on the GPU) tells how far every part of the picture is, whatever the thing is.
+   A walk-test video showed what the object detector misses: a pole straight ahead, a brick pillar, the
+   counter of a food stall, a glass door, a kiosk, a wall. Something upright within about two and a half
+   metres in the walker's way, in two of the last three pictures, is one warning, with the more open side:
+   *"Careful! Pole ahead. Go right."* (*"সাবধান! সামনে খুঁটি। ডানে এগোন।"*), *"Stop!"* when it is closer
+   than about 1.5 m. It is named from the detector's box over it, else the vision model's word for what is
+   ahead (pillar, glass door, stall, wall...), else *"pole"* for a thin upright thing and *"obstacle"*. One
+   thing in the way is one warning until the way is clear again, and the side does not flip. It downloads
+   once into `models/Depth-Anything-V2-Small-hf` the first time guidance starts (internet needed once);
+   `ARGUS_DEPTH=0` turns it off. Tuned frame by frame on the walk video: the pole, the pillar, the stall,
+   the glass door and people close ahead count; a wall running alongside and the open courtyard do not.
+2. **Fast obstacle warnings** (`src/argus_obstacles.py`). A small object detector (YOLO11s, COCO
+   classes) checks every camera picture, about 5 times a second, about 10 ms each on the GPU, for
+   cars, buses, motorbikes, dogs, chairs, tables and people. A car, bus or motorbike that grows quickly
+   in the picture is coming closer: *"Stop! Car coming. Stand still."* **People** step aside by
+   themselves, so a person about one step ahead (within about 1.8 m) gets *"Stop! Person ahead."*
+   (*"থামুন! সামনে একজন মানুষ।"*) first, and only if they are still there two seconds later, which way to
+   go, once: *"Go left."* Further away they see the user and make way.
+3. **The vision-language model** about a second after each look, for a short calm line from a fixed list
+   of words, each with its own fixed Bangla: *"Path clear, walk straight."* only when the depth model sees
+   nothing in the way for about four metres, *"People ahead."* (*"সামনে মানুষ আছে।"*) in a crowd,
+   *"Ahead, shop."*, *"Ahead, glass door."*, *"On your left, door."*. Roads and vehicles are named only
+   when the detector has seen a vehicle in the last few seconds (the walk video heard *"Now by a road"* and
+   *"side street ahead"* on a campus). Without the depth model it also warns about walls and closed doors.
+
+**Stairs** have their own check: every guidance look also asks the model *"Are there stairs or steps in
+this photo?"* about the middle of the picture, then *"up or down?"*. Stairs seen in two looks running are
+said once per staircase, as a warning without a side, because the walker decides whether to take them:
+*"Careful! Stairs ahead, going up."* (*"সাবধান! সামনে উপরে ওঠার সিঁড়ি।"*), *"...going down."* (*"নিচে
+নামার সিঁড়ি"*). On the stairs, the walls and railings next to the walker are not warned about.
+
+ARGUS does not say where the walker is while guiding (*"Now in the classroom"* was often wrong and not
+wanted); ask *"where am I?"* for that.
 
 Everything is said in a few words, because a long sentence is still playing when the walker has
 already moved on (a blind tester asked for exactly this). Guidance is spoken sentence by sentence, and
@@ -269,29 +287,28 @@ speaking an answer; only warnings interrupt. *"Where am I?"* names the room with
 your left, three steps."*, *"You are at the door."* or *"No door in front of you. You are in the
 kitchen."*
 
-The small model mixes up left and right, so a side is never taken from its answer alone: for a door,
-a door handle or stairs at the side, and for things the finder looks for, each half of the picture is
+The small model mixes up left and right, so a side is never taken from its answer alone: for a door or
+a door handle at the side, and for things the finder looks for, each half of the picture is
 asked *"Is there a door handle in this photo?"* and the side is said only when one half says yes
 (*"Stop! Closed door ahead. Handle on your right."*). A new calm line comes at most 3 s after the last
 one (`ARGUS_GUIDE_CALM_GAP`), the same one at most every 6 s, which leaves quiet gaps for questions.
 
 **Where the user is** (`src/argus_scene.py`). ARGUS keeps track of the place the camera shows: a short
-look (*"Which room or place is this?"*) every 6 s while guiding and before a walking or crossing question
-when the last look is old, checked against the detector (a bed, sofa, TV or toilet means inside; a car,
+look (*"Which room or place is this?"*) before a walking or crossing question when the last look is old, checked against the detector (a bed, sofa, TV or toilet means inside; a car,
 bus, truck, motorbike or traffic light means a road may be near, and that always wins). Indoors there is
 no road, car or crossing talk: *"Is it safe to cross?"* in a bedroom gets *"You are indoors, in the
 bedroom. There is no road here."*, answers leave out sentences about roads and traffic, guidance leaves
 out roads and cars the model imagined, and the detector's *"Car coming"* is not said when both the model
-and the detector see a room (a car on a TV). Guidance says where the walker is when it starts and when the
-place changes: *"You are indoors, in the bedroom."*, *"Now in the kitchen."*, *"Now outside."* Stepping
-out counts at once and is told even during a warning (*"Stop! Car ahead. Go right. Now by a road."*); a new
-room needs two of the last three looks, and while the newest look sees another room (walking from one room
-into the next) answers say just *"You are indoors."*
+and the detector see a room (a car on a TV). A new room needs two of the last three looks, and while the
+newest look sees another room (walking from one room into the next) answers say just *"You are indoors."*
 
 **How fast guidance is.** ARGUS looks again about a second after each look (`ARGUS_GUIDE_INTERVAL`,
-was 2.5 s), stops the model as soon as the three parts are written, and drops a calm line whose picture
-is more than 3 s old when it is ready, or 4.5 s old when its voice is ready (`ARGUS_GUIDE_STALE`,
-`ARGUS_GUIDE_LATE`); warnings are always said. Each line's time from the camera picture to its voice is in
+was 2.5 s), at 768 px (`ARGUS_GUIDE_LOOK_PX`), without waiting for its own voice to finish, stops the model
+as soon as the three parts are written, and drops a calm line whose picture is more than 3 s old when it
+is ready, or 4.5 s old when its voice is ready (`ARGUS_GUIDE_STALE`, `ARGUS_GUIDE_LATE`). A warning whose
+picture is more than 2.5 s old by the time it would play is dropped too (the walker has passed it), and
+the next picture that still shows the thing warns again at once. In a walk test the lines came later and
+later until the walker was long gone from the place they were about. Each line's time from the camera picture to its voice is in
 the PC's log as `[GUIDE TIMING]`, and the phone and the dashboard show it as **Guide** while guiding.
 Calm lines wait until ARGUS stops talking, so the whole how-to (*"Hold the camera at chest height..."*,
 about 7 s in Bangla) is said only the first time (again after half an hour); after that guiding starts
@@ -307,8 +324,15 @@ taken, and ARGUS keeps talking (the phone shows why). A question word ARGUS didn
 *"দরজা খোলা না বন্ধ?"* after *"সামনে খোলা দরজা।"* go through. Typed questions, questions after *"Hey
 Argus"* and the question right after a bare *"Hey Argus"* are never dropped.
 
+**The voice.** Every guidance sentence is made into sound when ARGUS starts and when guiding starts, and
+the online Bangla voice's sound is kept on disk (`models/voice_cache`), so it plays at once and always in
+the same voice. Calm lines are never said in the offline Bangla voice (a walk test heard a different voice
+for a few seconds, again and again); with no internet they are left out, while warnings still use the
+offline voice when they are not on disk yet. Start ARGUS once with internet so the sentences get kept.
+
 Without the detector (not installed,
-or `ARGUS_OBSTACLES=0`) guidance still works with the vision model alone, just slower to warn.
+or `ARGUS_OBSTACLES=0`) guidance still works with the depth model and the vision model, just slower to
+warn about cars.
 Install it once: on Linux `setup_linux.sh` does it; on Windows run `python install_obstacles.py`
 (a plain `pip install ultralytics` can replace the CUDA PyTorch with a slow CPU one). The weights
 (`yolo11s.pt`, about 20 MB) download into `models/` the first time guidance starts.
@@ -402,6 +426,8 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_TTS_RATE` / `ARGUS_ASSIST_TTS_RATE` | `+0%` | Voice speed, e.g. `-10%` slower, `+10%` faster |
 | `ARGUS_GUIDE_INTERVAL` | `2.5` | Seconds between walking-guidance updates |
 | `ARGUS_OBSTACLES` | `1` | Fast obstacle warnings while guiding (needs ultralytics, see *Blind guide*); `0` = off |
+| `ARGUS_DEPTH` | `1` | Depth warnings for poles, pillars, walls, glass doors while guiding (see *Blind guide*); `0` = off |
+| `ARGUS_GUIDE_LOOK_PX` | `768` | Picture size for the guidance look (smaller is faster) |
 | `ARGUS_OBSTACLE_MODEL` / `ARGUS_OBSTACLE_CONF` | `yolo11s.pt` / `0.45` | Detector weights (downloaded into `models/`) and minimum confidence |
 | `ARGUS_DARK_LEVEL` | `25` | Average picture brightness (0-255) below which ARGUS says it is too dark to see instead of guessing; `0` = off |
 | `ARGUS_FIND_INTERVAL` / `ARGUS_FIND_TIMEOUT` | `2.0` / `60` | Seconds between "where is the..." updates, and how long ARGUS keeps looking |
@@ -452,6 +478,7 @@ src/argus_slt.py     live sign language sessions (MediaPipe -> ARGUS-SLT)
 src/argus_tts.py     Piper / edge-tts voices, Bangla voice (edge-tts online, MMS offline)
 src/argus_language.py  English / Bengali: fixed Bangla sentences, online and NLLB translation, Bangla commands
 src/argus_obstacles.py fast obstacle warnings and object locations for the blind guide (YOLO)
+src/argus_depth.py     depth warnings for the blind guide (Depth Anything V2 Small)
 src/argus_connect.py Connect phone: PC address, QR code, network discovery
 src/argus_cameras.py head-mount camera (USB webcam on the PC) shared with the phones
 src/slt_test_video.py  run sign videos through the live pipeline, prints captions + confidence

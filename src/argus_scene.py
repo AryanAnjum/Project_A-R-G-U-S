@@ -20,8 +20,9 @@ from collections import deque
 
 # Places from argus_language.ROOMS. Indoors there is no road: no road, car or crossing talk.
 INDOOR = {"bathroom", "kitchen", "bedroom", "living room", "dining room", "corridor", "stairs", "balcony",
-          "office", "study", "classroom", "shop"}
-OUTDOOR = {"outside", "road"}
+          "office", "study", "classroom", "shop", "lobby", "library", "canteen"}
+OUTDOOR = {"outside", "road", "campus"}
+HOME = {"bathroom", "kitchen", "bedroom", "living room", "dining room", "balcony"}
 
 # Detector classes (COCO) that show the place.
 INDOOR_CLASSES = {"bed", "couch", "toilet", "sink", "tv", "refrigerator", "oven", "microwave", "toaster",
@@ -106,7 +107,8 @@ def detector_hint(names):
 
 
 # Where a place is said: "in the bedroom", "on the stairs", "outside", "by a road".
-_AT = {"stairs": "on the stairs", "balcony": "on the balcony", "outside": "outside", "road": "by a road"}
+_AT = {"stairs": "on the stairs", "balcony": "on the balcony", "outside": "outside", "road": "by a road",
+       "campus": "on the campus"}
 
 
 def at_place(room):
