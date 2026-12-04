@@ -263,8 +263,11 @@ def _bangla(text, rate, offline_ok=True):
                 if BN_ENGINE == "edge" and attempt == 2:
                     raise
                 one_sentence = "NoAudioReceived" in type(exc).__name__ or "no audio" in str(exc).lower()
-                if one_sentence and attempt == 1:
-                    continue  # once more: it usually works the second time
+                if attempt == 1 and not _refused(exc):
+                    # once more, on a new connection: it usually works the second time. (A walk test switched
+                    # to the offline voice for 26 s after one stalled request, and the answer to "কি কালারের
+                    # গাড়ি?" came in another voice.)
+                    continue
                 if not one_sentence:
                     _edge_failures += 1
                     _edge_down_until = time.time() + EDGE_RETRY_S * min(_edge_failures, 3)
@@ -382,6 +385,7 @@ def warm(texts, lang="en", rate="+8%"):
         if not _warm_lock.acquire(blocking=False):
             return  # already warming
         made, skipped = 0, []
+        in_a_row = 0
         try:
             for text in texts:
                 if cached(text, lang, rate) is not None:
@@ -404,10 +408,12 @@ def warm(texts, lang="en", rate="+8%"):
                         else:
                             synthesize(text, lang, rate)
                         made += 1
+                        in_a_row = 0
                         break
                     except Exception as exc:
                         one_sentence = "NoAudioReceived" in type(exc).__name__ or "no audio" in str(exc).lower()
-                        if not one_sentence:
+                        stalled = isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__
+                        if not one_sentence and not stalled:
                             if _refused(exc):
                                 _tell_once("refused", REFUSED_MSG)
                             print(f"[TTS] Could not prepare \"{text}\" ({type(exc).__name__}); later sentences "
@@ -415,6 +421,13 @@ def warm(texts, lang="en", rate="+8%"):
                             return
                         if attempt == 2:
                             skipped.append(text)
+                            if stalled:
+                                in_a_row += 1
+                                if in_a_row >= 3:  # the connection is too slow now: made when said
+                                    print("[TTS] The online voice is very slow now; later sentences are made "
+                                          "when said.")
+                                    return
+                        continue
         finally:
             if made:
                 print(f"[TTS] {made} guidance sentences made into sound and kept.")

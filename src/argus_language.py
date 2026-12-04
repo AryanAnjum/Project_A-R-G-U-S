@@ -486,6 +486,7 @@ PHRASES_BN = {
     "Stairs ahead, going up.": "সামনে উপরে ওঠার সিঁড়ি।",
     "Stairs ahead, going down.": "সামনে নিচে নামার সিঁড়ি।",
     "Stairs ahead.": "সামনে সিঁড়ি।",
+    "Zebra crossing ahead.": "সামনে জেব্রা ক্রসিং।",
 }
 # Calm walking guidance names only these things ("Ahead, door." -> "সামনে দরজা।", allnew.CALM_THINGS)
 CALM_BN = {
@@ -496,6 +497,8 @@ CALM_BN = {
     "rickshaw": "রিকশা", "motorbike": "মোটরসাইকেল", "road": "রাস্তা",
     "bed": "খাট", "sofa": "সোফা", "sink": "বেসিন", "toilet": "টয়লেট", "fridge": "ফ্রিজ", "cupboard": "আলমারি",
     "window": "জানালা", "TV": "টিভি", "curtain": "পর্দা", "counter": "কাউন্টার", "door handle": "দরজার হাতল",
+    "zebra crossing": "জেব্রা ক্রসিং", "traffic light": "ট্রাফিক সিগন্যাল", "street light": "রোড লাইট",
+    "construction": "নির্মাণকাজ", "scooter": "স্কুটার",
 }
 for _word, _bn in CALM_BN.items():
     PHRASES_BN[f"Ahead, {_word}."] = f"সামনে {_bn}।"
@@ -521,6 +524,7 @@ HAZARDS_BN = {
     "closed door": "বন্ধ দরজা", "closed gate": "বন্ধ গেট",
     # what the depth model finds close in the path (argus_obstacles.NEAR_WORDS)
     "glass door": "কাঁচের দরজা", "stall": "দোকান", "board": "বোর্ড", "obstacle": "বাধা",
+    "street light": "রোড লাইটের খুঁটি", "traffic light": "সিগন্যালের খুঁটি",
 }
 
 # Things people look for at home ("where is the fan switch?"), for the finder's sentences.
@@ -814,6 +818,31 @@ _LOOK_EN = {"আমি কী দেখছি": "What am I looking at?", "আম
             "আমি কোথায়": "Where am I?", "আমি কোথায় আছি": "Where am I?", "এটা কী": "What is this?", "এটা কি": "What is this?"}
 
 
+# "কি কালারের গাড়ি?", "ট্রাকটা কোন রঙের?": the online translation made "Are there any buses here?" of one
+# in a walk test, so colour and "what vehicle" questions have a fixed English form.
+_COLOUR_BN = re.compile(unicodedata.normalize("NFC", r"(রঙ|রং|কালার|কালো না সাদা)"))
+_THINGS_BN = [(re.compile(unicodedata.normalize("NFC", bn)), en) for bn, en in [
+    (r"ট্রাক|লরি", "truck"), (r"বাস", "bus"), (r"মোটরসাইকেল|মোটর সাইকেল|বাইক|মটর", "motorbike"),
+    (r"সাইকেল", "bicycle"), (r"রিকশা|রিক্সা", "rickshaw"), (r"সিএনজি|অটো", "auto-rickshaw"),
+    (r"প্রাইভেট কার|কার|গাড়ি|গাড়ী|গাড়ি", "car"), (r"জামা|শার্ট|কাপড়", "shirt"), (r"দরজা", "door"),
+    (r"লোক|মানুষ|লোকটা|ছেলে|মেয়ে|ভদ্রলোক", "person"),
+]]
+_WHAT_KIND_BN = re.compile(unicodedata.normalize("NFC", r"(কি|কী|কোন|কিসের|কেমন) (গাড়ি|গাড়ী|যানবাহন)"))
+
+
+def bangla_vehicle_question(t):
+    """'কি কালারের গাড়ি' -> 'What colour is the car?'; 'কোন গাড়ি' -> 'What vehicle is it?'. Else None."""
+    t = normalize_bn(t)
+    thing = next((en for rx, en in _THINGS_BN if rx.search(t)), None)
+    if _COLOUR_BN.search(t):
+        if thing == "person":
+            return "What colour are the person's clothes?"
+        return f"What colour is the {thing}?" if thing else "What colour is it?"
+    if _WHAT_KIND_BN.search(t):
+        return "What vehicle is it?"
+    return None
+
+
 def bangla_intent(text):
     """'এটা কত টাকা?' -> 'How much money is this?'; 'এই ওষুধের মেয়াদ কবে?' -> 'When does this medicine
     expire?'; 'এটা পড়ো' -> 'Read this.'; 'আমার সামনে কী আছে?' -> 'What is in front of me?'. Else None."""
@@ -830,7 +859,7 @@ def bangla_intent(text):
         return "How much money is this?"
     if _READ_BN.search(t):
         return "Read this."
-    return _LOOK_EN.get(t) or bangla_place(text)
+    return _LOOK_EN.get(t) or bangla_vehicle_question(t) or bangla_place(text)
 
 
 def _find_reverse():

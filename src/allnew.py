@@ -119,7 +119,7 @@ GUIDE_FIRST_WORD_LIMIT_S = env_float("ARGUS_GUIDE_FIRST_WORD_LIMIT", 6.0)
 # look (the model takes well under a second on the faculty PC's GPU; the obstacle detector warns faster still).
 GUIDE_INTERVAL_S = env_float("ARGUS_GUIDE_INTERVAL", 1.0)
 # While nothing changes, repeat the left / ahead / right description at most this often (warnings are never held back).
-GUIDE_REPEAT_S = env_float("ARGUS_GUIDE_REPEAT", 6.0)
+GUIDE_REPEAT_S = env_float("ARGUS_GUIDE_REPEAT", 20.0)  # the same calm line again at most this often
 # A new calm line ("Ahead, hallway.") at most this soon after the last one: the walker needs short quiet gaps to
 # ask something. It was 5 s, which held back news of what changed ahead.
 GUIDE_CALM_GAP_S = env_float("ARGUS_GUIDE_CALM_GAP", 3.0)
@@ -1971,6 +1971,13 @@ def _process_prompt(req: PromptRequest):
                     guide["in_flight"] = False
                     guide["last_done"] = time.time()
                 return
+        elif CROSSING_CHECK and obstacle_watcher.scene_hint() == "road":
+            crossing = crossing_look(frame)
+            if say_crossing_now(req, crossing):
+                with guide_lock:
+                    guide["in_flight"] = False
+                    guide["last_done"] = time.time()
+                return
     if assistive and prompt_key in ("nav", "general", "crossing"):
         # The road rule only where there may be a road: indoors never, and when the place isn't known yet,
         # only for a question about roads or traffic.
@@ -2198,7 +2205,8 @@ def start_guide(origin="pc", requester=None, announce=True):
     with guide_lock:
         guide.update(on=True, origin=origin, requester=requester, last_done=0.0, last_text="",
                      clear_said=0.0, in_flight=False, target="", resume_guide=False, dark_count=0, hold_until=0.0,
-                     no_picture_since=0.0, no_picture_told=False, stairs_hist=deque(maxlen=4),
+                     no_picture_since=0.0, no_picture_told=False, stairs_hist=deque(maxlen=4), clear_told=False,
+                     crossing_hist=deque(maxlen=4), crossing_seen_at=0.0,
                      stairs_seen_at=0.0, stairs_pending=False, stairs_way=None, stairs_way_at=0.0)
     guide_timings.clear()
     obstacle_watcher.start()
@@ -2344,13 +2352,32 @@ def _a(thing):
     return ("an " if thing[:1] in "aeiou" else "a ") + thing
 
 
+# The model names the middle part many ways ("Ave:", "Avenue:", "Alden:", "Away:", "Amenities:", "Straight
+# Ahead:", "Road:" in one street walk), and sometimes writes all three on one line ("Left: no sign Ahead:
+# sidewalk Right: trees"). Whatever its name, the part that is not left or right is ahead.
+_INLINE_PART = re.compile(r"\s(?=(?:left|right|ahead|middle|center|centre|front)\s*(?:side)?\s*:)", re.IGNORECASE)
+_PART = re.compile(r"^\s*[-*]?\s*([A-Za-z][A-Za-z .']{0,24}?)\s*[:=]\s*(.*)$")
+_NOT_AHEAD = re.compile(r"^(?:behind|back|rear|note|answer|summary|caution)$", re.IGNORECASE)
+
+
 def parse_guidance(raw):
     fields = {}
-    for key, val in GUIDE_FIELD.findall(raw or ""):
-        key = key.upper()
-        key = "AHEAD" if key in AHEAD_KEYS else key
-        if key not in fields:
-            fields[key] = _tidy(val)
+    for line in (raw or "").splitlines():
+        for seg in _INLINE_PART.split(line):
+            m = _PART.match(seg)
+            if not m:
+                continue
+            label = re.sub(r"[^a-z ]", "", m.group(1).lower()).strip()
+            label = re.sub(r"\s*side$", "", label)
+            if label == "left" or label == "right":
+                key = label.upper()
+            elif label.upper() in AHEAD_KEYS or "ahead" in label or not _NOT_AHEAD.match(label):
+                key = "AHEAD"
+            else:
+                continue
+            value = _tidy(m.group(2))
+            if key not in fields or (not fields[key] and value):  # ("Awnings:" empty, then "Middle: ...")
+                fields[key] = value
     return fields if fields.get("AHEAD") or fields.get("LEFT") or fields.get("RIGHT") else None
 
 
@@ -2523,7 +2550,11 @@ CALM_THINGS = [
     (r"closed (?:door|gate)s?|(?:door|gate)s? (?:that is |is )?closed", "closed door", False),
     (r"open (?:door|gate)s?|doorways?|door ways?|entrances?|exits?|openings?", "open door", False),
     (r"doors?", "door", False), (r"gates?", "gate", False), (r"ramps?", "ramp", False),
-    (r"pillars?|columns?", "pillar", False), (r"poles?|posts?|lamp ?posts?|bollards?", "pole", False),
+    (r"zebra(?: crossings?)?|cross ?walks?|pedestrian crossings?", "zebra crossing", True),
+    (r"traffic lights?|traffic signals?|signal lights?", "traffic light", True),
+    (r"street ?lights?|lamp ?posts?|light ?poles?|lamp ?poles?", "street light", False),
+    (r"construction|road ?works?|roadwork|(?:traffic )?cones?", "construction", False),
+    (r"pillars?|columns?", "pillar", False), (r"poles?|posts?|bollards?", "pole", False),
     (r"walls?", "wall", False),
     # at home
     (r"beds?", "bed", False), (r"sofas?|couch(?:es)?", "sofa", False), (r"sinks?|basins?|wash ?basins?", "sink", False),
@@ -2541,11 +2572,14 @@ CALM_THINGS = [
     (r"dustbins?|bins?|trash cans?|garbage", "dustbin", False), (r"water|puddles?|wet floor", "water", False),
     (r"bus(?:es)?", "bus", True), (r"trucks?|lorry|lorries", "truck", True),
     (r"cars?|vehicles?|jeeps?|vans?", "car", True), (r"rickshaws?|cngs?", "rickshaw", True),
-    (r"motorbikes?|motorcycles?|scooters?|bicycles?|bikes?", "motorbike", True),
+    (r"(?:e-?|electric |kick |rental )?scooters?", "scooter", False),
+    (r"motorbikes?|motorcycles?|bicycles?|bikes?", "motorbike", True),
     (r"roads?|streets?|traffic|crossings?|lanes?|highways?", "road", True),
 ]
 _CALM_RX = [(re.compile(rf"\b(?:{rx})\b", re.IGNORECASE), word, road) for rx, word, road in CALM_THINGS]
 STAIRS_WORDS = re.compile(r"\b(?:stairs?|staircases?|stairways?|steps?)\b", re.IGNORECASE)
+# Signs ("road sign", "no parking sign", "stop sign") are not things in the way: "Ahead, road." was heard for one
+SIGN_PART = re.compile(r"\b(?:signs?|signage|signboards?|billboards?)\b", re.IGNORECASE)
 PEOPLE_LINE = "People ahead."
 SIDE_LANDMARKS = ("door handle", "door", "open door", "closed door", "glass door", "lift", "escalator")  # said on the sides too
 
@@ -2553,7 +2587,7 @@ SIDE_LANDMARKS = ("door handle", "door", "open door", "closed door", "glass door
 def calm_thing(part, road_ok):
     """The thing a part of the model's answer names, from the fixed list ("a glass door with posters" ->
     "glass door"), "people" for people, or None. Stairs are told by the stairs check, not here."""
-    if not part or STAIRS_WORDS.search(part):
+    if not part or STAIRS_WORDS.search(part) or SIGN_PART.search(part):
         return None
     if argus_obstacles.PERSON_WORDS.search(part):
         return "people"
@@ -2563,12 +2597,14 @@ def calm_thing(part, road_ok):
     return None
 
 
-def compose_calm(fields, path=None, road_ok=False, side_of=None):
+def compose_calm(fields, path=None, road_ok=False, side_of=None, signal=False):
     """One short calm line from the model's left / ahead / right and what the detector and the depth model
     see (`path`: "people", "blocked", "clear" or None, from obstacle_watcher.path_state). Never "Path clear"
     with people or something in the way ahead (the walk test heard it in a crowd and in front of a pole)."""
     ahead = fields.get("AHEAD", "")
     thing = calm_thing(ahead, road_ok)
+    if signal and thing in (None, "road"):
+        thing = "traffic light"  # the detector sees one (the model rarely names it)
     if path == "people" or thing == "people":
         scene = [PEOPLE_LINE]
     elif thing:
@@ -2652,6 +2688,57 @@ def stairs_news(stairs, fields, now, add=True):
         way, "Careful! Stairs ahead.")
 
 
+# Zebra crossings: the main look hardly ever names one (a street walk test: none in three minutes), so on a
+# street (the detector saw a vehicle or a traffic light lately) each guidance look also asks just this about
+# the lower middle of the picture. Two yeses running: said once per crossing, as a warning without a side.
+ZEBRA_QUESTION = ("Is there a zebra crossing (white stripes painted across the road) in this photo? "
+                     "Answer only yes or no.")
+CROSSING_LINE = "Careful! Zebra crossing ahead."
+CROSSING_NEW_S = 15.0
+CROSSING_CHECK = os.getenv("ARGUS_CROSSING_CHECK", "1") != "0"
+
+
+def crossing_look(frame):
+    """"yes" when the lower middle of the picture shows a zebra crossing, else None."""
+    if frame is None:
+        return None
+    h, w = frame.shape[:2]
+    crop = frame[int(h * 0.4):, int(w * 0.1):int(w * 0.9)]
+    try:
+        return "yes" if _says_yes(short_look(crop, ZEBRA_QUESTION, max_new_tokens=3,
+                                             max_px=STAIRS_LOOK_PX)) else None
+    except Exception as exc:
+        print(f"[CROSSING] Check failed ({type(exc).__name__}: {exc})")
+        return None
+
+
+def crossing_news(seen, now):
+    """The zebra crossing warning to say now, or "". Call with guide_lock held."""
+    hist = guide.setdefault("crossing_hist", deque(maxlen=4))
+    hist.append((now, seen))
+    if len([a for t, a in hist if a and now - t <= 6.0]) < 2:
+        return ""
+    new = now - guide.get("crossing_seen_at", 0.0) > CROSSING_NEW_S
+    guide["crossing_seen_at"] = now
+    return CROSSING_LINE if new else ""
+
+
+def say_crossing_now(req, seen):
+    now = time.time()
+    with guide_lock:
+        if not guide["on"] or guide["target"]:
+            return False
+        answer = crossing_news(seen, now)
+        if not answer or not guide_speech_slot(2, now, answer):
+            return False
+        guide["last_text"] = normalize_command_text(answer)
+        guide["clear_said"] = now
+        guide["clear_told"] = False
+    print(f"[CROSSING] {answer}")
+    announce_guidance(req, answer, True, GUIDE_TTS_RATE, late_s=STAIRS_LATE_S)
+    return True
+
+
 def say_stairs_now(req, stairs):
     """Stairs seen in two looks running: warned at once, before the main look (which made the warning come
     2 to 4 s after its picture in a walk test). True when it was said."""
@@ -2665,6 +2752,7 @@ def say_stairs_now(req, stairs):
         guide["stairs_pending"] = False
         guide["last_text"] = normalize_command_text(answer)
         guide["clear_said"] = now
+        guide["clear_told"] = False
     announce_guidance(req, answer, True, GUIDE_TTS_RATE, late_s=STAIRS_LATE_S)
     return True
 
@@ -2692,8 +2780,9 @@ def finish_guide_update(req, raw, rate, frame=None, stairs=None, stairs_counted=
     elif fields is not None:
         path = obstacle_watcher.path_state()
         depth_on = obstacle_watcher.depth.ready
+        signal = obstacle_watcher.saw(["traffic light"], window=2.0)
         if depth_on:
-            answer = compose_calm(fields, path, road_ok)
+            answer = compose_calm(fields, path, road_ok, signal=signal)
         else:
             answer, urgent = compose_guidance(fields, obstacle_watcher.confirms, road_ok=road_ok, path=path)
         if frame is not None and SIDE_CLAIM.search(answer) and guide_may_speak(req, urgent):
@@ -2706,7 +2795,7 @@ def finish_guide_update(req, raw, rate, frame=None, stairs=None, stairs_counted=
                     print(f"[GUIDE] Side check: {thing} -> {checked[thing]}")
                 return checked[thing]
             if depth_on:
-                answer = compose_calm(fields, path, road_ok, side_of)
+                answer = compose_calm(fields, path, road_ok, side_of, signal=signal)
             else:
                 answer, urgent = compose_guidance(fields, obstacle_watcher.confirms, side_of, road_ok=road_ok,
                                                   path=path)
@@ -2717,9 +2806,12 @@ def finish_guide_update(req, raw, rate, frame=None, stairs=None, stairs_counted=
         guide["last_done"] = now
         if not guide["on"] or guide["target"]:
             return
+        if not urgent and answer.startswith(GUIDE_CLEAR) and guide.get("clear_told"):
+            # "Path clear" once; again only after something else was said (a walk test heard it every 6 s)
+            answer = answer[len(GUIDE_CLEAR):].strip()
         clean = normalize_command_text(answer)
         similar = bool(clean) and SequenceMatcher(None, clean, guide["last_text"]).ratio() > (0.95 if urgent else 0.6)
-        hold = 12.0 if urgent else (10.0 if answer == PEOPLE_LINE else GUIDE_REPEAT_S)
+        hold = 12.0 if urgent else (12.0 if answer == PEOPLE_LINE else GUIDE_REPEAT_S)
         repeat = similar and now - guide["clear_said"] < hold and not warn_stairs
         if not answer or repeat:
             return
@@ -2737,6 +2829,7 @@ def finish_guide_update(req, raw, rate, frame=None, stairs=None, stairs_counted=
             guide["stairs_pending"] = False
         guide["last_text"] = clean
         guide["clear_said"] = now  # time of the last spoken update
+        guide["clear_told"] = answer.startswith(GUIDE_CLEAR)
     announce_guidance(req, answer, urgent, rate, late_s=STAIRS_LATE_S if warn_stairs else None)
 
 
@@ -2747,7 +2840,7 @@ GUIDE_NEAR_NAMES = sorted({w for _, w in argus_obstacles.NEAR_WORDS} | set(argus
                           | {"obstacle"})
 GUIDE_WARM_EN = (["Stop!", "Careful!", "Go left.", "Go right.", "Stand still.", GUIDE_CLEAR, PEOPLE_LINE,
                   "Person ahead.", "Reach for the handle.", "Stairs ahead, going up.", "Stairs ahead, going down.",
-                  "Stairs ahead.", "Walk straight.", "Turn left.", "Turn right.", "Turn a little left.",
+                  "Stairs ahead.", CROSSING_LINE, "Walk straight.", "Turn left.", "Turn right.", "Turn a little left.",
                   "Turn a little right.", "Guiding you.", "I can't see the camera right now.", "Too dark to see."]
                  + [f"{w[:1].upper() + w[1:]} ahead." for w in GUIDE_NEAR_NAMES]
                  + [f"{w[:1].upper() + w[1:]} coming." for w in sorted(argus_obstacles.VEHICLES)]
@@ -2837,6 +2930,7 @@ def obstacle_warning(text, kind):
         origin, requester = guide["origin"], guide["requester"]
         guide["last_text"] = normalize_command_text(text)
         guide["clear_said"] = guide["detector_at"] = time.time()
+        guide["clear_told"] = False  # once the way is clear again, "Path clear" says so
     print(f"[OBSTACLES] {text}")
     req = PromptRequest(text, origin, requester, "assistive", stream_audio=False, guide=True,
                         frame_at=obstacle_watcher.last_frame_at)
@@ -2856,6 +2950,7 @@ def on_obstacle_state(state):
 # the warning, when the thing is often out of the picture (a walk test: "Stop! Truck coming.", then "কি রঙের
 # ট্রাক?" 10 s later, about a picture with no truck). It is asked about the warning's own picture instead.
 WARN_MEMORY_S = env_float("ARGUS_WARN_MEMORY", 30.0)
+WARN_FOCUS_S = 15.0  # this soon after a warning, a question naming its thing is about it, whatever is in view
 _VEHICLE_WORDS = {"vehicle", "vehicles", "car", "cars", "truck", "trucks", "lorry", "bus", "motorbike", "motorcycle",
                   "bike", "bicycle", "cycle", "rickshaw", "van", "auto", "cng", "taxi", "jeep"}
 _SAME_THING = {"truck": {"lorry"}, "motorbike": {"motorcycle", "bike"}, "bicycle": {"cycle", "bike"},
@@ -2881,18 +2976,23 @@ def warned_picture(question, now=None):
         names |= {"it", "that", "this"}  # "what is it?" right after "Stop! Obstacle ahead."
     if not names & {w[:-1] if w.endswith("s") and w[:-1] in names else w for w in words}:
         return None
+    # Soon after the warning it is always that thing (a walk test asked "what colour is the car?" right after
+    # "Stop! Truck coming.", and the model answered about a white van in the middle of the picture, not the
+    # dark truck at its edge). Later, only when the detector no longer sees one.
     classes = [k for k, v in argus_obstacles.OBSTACLES.items() if v == name] or [name]
-    if name != "obstacle" and obstacle_watcher.saw(classes, window=1.0):
-        return None  # still in view: the newest picture is better
+    if name in argus_obstacles.VEHICLES:
+        classes = ["car", "truck", "bus", "motorcycle", "bicycle"]
+    if now - memo["at"] > WARN_FOCUS_S and name != "obstacle" and obstacle_watcher.saw(classes, window=1.0):
+        return None  # a while later, with one in view: the newest picture
     frame = memo["frame"]
     box = memo.get("box")
     if box is not None:
         h, w = frame.shape[:2]
         x1, y1, x2, y2 = box
         cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-        bw, bh = max(x2 - x1, 0.4), max(y2 - y1, 0.4)  # the thing with room around it
-        x1, x2 = max(0.0, cx - bw * 0.75), min(1.0, cx + bw * 0.75)
-        y1, y2 = max(0.0, cy - bh * 0.75), min(1.0, cy + bh * 0.75)
+        bw, bh = max(x2 - x1, 0.25), max(y2 - y1, 0.3)  # the thing with a little room around it
+        x1, x2 = max(0.0, cx - bw * 0.65), min(1.0, cx + bw * 0.65)
+        y1, y2 = max(0.0, cy - bh * 0.65), min(1.0, cy + bh * 0.65)
         frame = frame[int(y1 * h):max(int(y2 * h), int(y1 * h) + 32), int(x1 * w):max(int(x2 * w), int(x1 * w) + 32)]
     age = now - memo["at"]
     thing = "obstacle" if name == "obstacle" else name
@@ -4012,7 +4112,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-04 talk build 2"
+ARGUS_BUILD = "2026-12-04 street build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
