@@ -3711,6 +3711,14 @@ def audio_worker():
 
             if assistant_state == "idle":
                 is_wake, remainder = detect_wake_call(heard)
+                if not is_wake and is_guide_start(heard) and len(normalize_command_text(heard).split()) >= 2:
+                    # "Guide me" starts guidance without "Hey Argus" first (a walk test said it to a sleeping
+                    # ARGUS and nothing happened). Only the whole phrase counts, so talk nearby doesn't.
+                    assistant_state = "active"
+                    play_capture_chime()
+                    log_event("SYSTEM", "Awake.")
+                    start_guide("pc")
+                    continue
                 if not is_wake:
                     continue
                 assistant_state = "active"
@@ -3798,7 +3806,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-04 walk build"
+ARGUS_BUILD = "2026-12-04 walk build 2"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
