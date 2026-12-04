@@ -390,6 +390,7 @@ PHRASES_BN = {
     "Sorry, something went wrong while answering.": "দুঃখিত, উত্তর দিতে গিয়ে একটি সমস্যা হয়েছে।",
     "Sorry, I didn't get a clear answer.": "দুঃখিত, আমি পরিষ্কার উত্তর পাইনি।",
     "Please ask me again.": "অনুগ্রহ করে আবার জিজ্ঞাসা করুন।",
+    "Sorry, I could not answer in time.": "দুঃখিত, সময়মতো উত্তর দিতে পারিনি।",
     "Okay, I will speak English now.": "ঠিক আছে, এখন থেকে আমি ইংরেজিতে কথা বলব।",
     "Okay. I will speak Bangla in Assistive mode.": "ঠিক আছে। সহায়ক মোডে আমি বাংলায় কথা বলব।",
     "Awake.": "আমি শুনছি।",

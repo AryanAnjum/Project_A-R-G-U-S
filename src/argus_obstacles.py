@@ -595,7 +595,28 @@ class ObstacleWatcher:
         self.last_depth = None
         self.last_view_at = 0.0
         self.people_at = 0.0              # when people were last seen in or near the path (calm guidance)
+        self.warned = None                # the newest warning's picture, for "what colour is the truck?"
         threading.Thread(target=self._loop, daemon=True, name="argus-obstacles").start()
+
+    def remember_warning(self, text, kind, frame, dets, view, frame_at=None):
+        """Keeps the picture of a warning and where its thing is in it: a question about it ("what colour is
+        the truck?") comes some seconds later, when the truck is out of the picture (walk test)."""
+        if kind == "follow" or frame is None:
+            return  # ("Go left." belongs to the warning before it)
+        words = set(re.findall(r"[a-z]+", text.lower()))
+        name, box = "", None
+        for d in sorted(dets, key=lambda d: -d.area):
+            label = OBSTACLES.get(d.name, d.name)
+            if sure(d) and set(label.split()) & words:
+                name, box = label, (d.x1, d.y1, d.x2, d.y2)
+                break
+        if not name:  # "Stop! Pole ahead. Go right." -> pole, where the depth model found it
+            m = re.match(r"\s*(?:stop|careful)!\s*(.+?)\s+(?:ahead|coming)\b", text, re.IGNORECASE)
+            name = m.group(1).lower() if m else ""
+            if view is not None and view.ok and view.near:
+                box = (view.x0, 0.0, view.x1, 1.0)
+        self.warned = {"text": text, "kind": kind, "name": name, "box": box, "frame": frame,
+                       "at": frame_at or time.time()}
 
     # -- model --------------------------------------------------------------
     def load(self):
@@ -790,7 +811,10 @@ class ObstacleWatcher:
                 continue
             if found and self.watching:
                 try:
-                    if self.on_warning(*found) is False:
+                    said = self.on_warning(*found)
+                    if said is False:
                         self.assessor.undo()  # ARGUS was still talking: say it when there is room
+                    elif said:
+                        self.remember_warning(found[0], found[1], frame, dets, view, frame_at)
                 except Exception as exc:
                     print(f"[OBSTACLES] Warning could not be spoken: {exc}")

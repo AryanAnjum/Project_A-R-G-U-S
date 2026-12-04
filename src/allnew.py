@@ -109,6 +109,10 @@ GUIDE_MAX_NEW_TOKENS = int(os.getenv("ARGUS_GUIDE_MAX_NEW_TOKENS", "32"))  # thr
 TTS_RATE = os.getenv("ARGUS_TTS_RATE", "+0%")
 ASSIST_TTS_RATE = os.getenv("ARGUS_ASSIST_TTS_RATE", TTS_RATE)
 GUIDE_TTS_RATE = os.getenv("ARGUS_GUIDE_TTS_RATE", "+15%")  # walking guidance speaks a little faster
+GUIDING_ANSWER_MAX_NEW_TOKENS = int(os.getenv("ARGUS_GUIDING_ANSWER_MAX_NEW_TOKENS", "96"))  # answers while walking
+# No first word from the model this long after it started: stopped (a full graphics card), and said so
+FIRST_WORD_LIMIT_S = env_float("ARGUS_FIRST_WORD_LIMIT", 12.0)
+GUIDE_FIRST_WORD_LIMIT_S = env_float("ARGUS_GUIDE_FIRST_WORD_LIMIT", 6.0)
 # Walking guidance: seconds between the end of one automatic look and the start of the next while "guide me"
 # is on. It was 2.5 s: with the model's own time and the voice, a new thing ahead was heard about 3 to 4 s
 # after the camera saw it, while the walker kept walking. Now ARGUS looks again about a second after each
@@ -1806,6 +1810,30 @@ def answer_with_error(req, message):
     speak(message, req)
 
 
+STALLED_ANSWER = "Sorry, I could not answer in time. Please ask me again."
+
+
+def model_stalled(req, waited):
+    """The model gave no word in time and was stopped: say so (a question) and let guidance go on."""
+    used = ""
+    try:
+        free, total = torch.cuda.mem_get_info()
+        used = f" Graphics memory: {(total - free) / 2 ** 30:.1f} of {total / 2 ** 30:.1f} GB in use."
+    except Exception:
+        pass
+    log_event("ROUTER", f"The model gave no word in {waited:.0f} s and was stopped.{used} If this happens often, "
+                        "close other programs that use the graphics card (OBS, games, video in a browser).")
+    with guide_lock:
+        if req.guide:
+            guide["in_flight"] = False
+        guide["last_done"] = time.time()
+    if req.guide:
+        return
+    send_reply(req, {"event": "argus_reply", "id": req.id, "text": STALLED_ANSWER, "mode": req.mode})
+    latency.done(req.id, "text")
+    speak(STALLED_ANSWER, req)
+
+
 def process_prompt(req: PromptRequest):
     if req.origin != "phone":
         pc_generating.set()
@@ -1871,6 +1899,12 @@ def _process_prompt(req: PromptRequest):
     if req.guide and guide.get("dark_count"):
         with guide_lock:
             guide["dark_count"] = 0  # light again: say it at once the next time it gets dark
+    warned_note = ""
+    if not req.guide and not req.find and req.mode == "assistive":
+        memo = warned_picture(req.text)
+        if memo is not None:
+            frame, warned_note = memo
+            log_event("ROUTER", f"Question about what ARGUS warned about: using that warning's picture. {warned_note}")
 
     # "How far is the PC?": one look, the distance and the side
     distance_target = parse_distance_target(req.text) if req.mode in ("assistive", "live") and not req.guide \
@@ -1917,7 +1951,10 @@ def _process_prompt(req: PromptRequest):
         prompt_key = task_kind if (task_kind in ("guide", "medicine") or not ocr) else "ocr"
     else:
         prompt_key = "ocr" if ocr else ("live" if req.mode == "slt" else req.mode)
-    max_px = OCR_MAX_PX if ocr else GUIDE_LOOK_PX if req.guide else MAX_IMAGE_PX
+    # a question while guiding: the guidance look's picture size (a walk test's 1024 px question on an 8 GB
+    # card next to the depth model and the detector filled the card and no word came for half a minute)
+    asked_guiding = not req.guide and guide["on"]
+    max_px = OCR_MAX_PX if ocr else GUIDE_LOOK_PX if (req.guide or asked_guiding) else MAX_IMAGE_PX
     system_prompt = SYSTEM_PROMPTS[prompt_key].replace("{today}", time.strftime("%d %B %Y"))
     road_filter = False
     stairs = None
@@ -1965,6 +2002,8 @@ def _process_prompt(req: PromptRequest):
         prev_image.thumbnail((max_px, max_px), Image.LANCZOS)
         images = [prev_image, pil_image]
     task = req.text or ("Read the text in front of me." if ocr else "What is in front of me?")
+    if warned_note:
+        task = f"{task} ({warned_note})"
     if not req.guide:
         log_event("ROUTER", f"{req.mode}{f' ({prompt_key})' if assistive else ''} | "
                             f"{f'OCR ({why}) ' if ocr else ''}{pil_image.width}x{pil_image.height} from {source}")
@@ -1986,6 +2025,8 @@ def _process_prompt(req: PromptRequest):
 
     rate = GUIDE_TTS_RATE if req.guide else ASSIST_TTS_RATE if assistive else TTS_RATE
     with vlm_lock:
+        if not req.guide and torch.cuda.is_available():
+            torch.cuda.empty_cache()  # room for this question's picture (on Windows a full card gets very slow)
         text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         image_inputs, video_inputs = process_vision_info(messages)
         inputs = processor(text=[text], images=image_inputs, videos=video_inputs,
@@ -1997,7 +2038,8 @@ def _process_prompt(req: PromptRequest):
                           repetition_penalty=1.25 if req.guide else 1.1,
                           **({"no_repeat_ngram_size": 3} if req.guide else {}),
                           max_new_tokens=(GUIDE_MAX_NEW_TOKENS if req.guide else
-                                          OCR_MAX_NEW_TOKENS if ocr else MAX_NEW_TOKENS),
+                                          OCR_MAX_NEW_TOKENS if ocr else
+                                          GUIDING_ANSWER_MAX_NEW_TOKENS if asked_guiding else MAX_NEW_TOKENS),
                           stopping_criteria=StoppingCriteriaList([CancelCriteria(), DoneCriteria(guide_done)]))
         t_model = time.time()
         gen_error = []
@@ -2012,10 +2054,24 @@ def _process_prompt(req: PromptRequest):
 
         worker = threading.Thread(target=run_generate, daemon=True)
         worker.start()
+        first_word = threading.Event()
+        stalled = threading.Event()
+
+        def no_word_yet():
+            if not first_word.is_set() and worker.is_alive():
+                stalled.set()
+                cancel_generation.set()
+
+        limit = GUIDE_FIRST_WORD_LIMIT_S if req.guide else FIRST_WORD_LIMIT_S
+        watchdog = threading.Timer(limit, no_word_yet)
+        watchdog.daemon = True
+        if limit > 0:
+            watchdog.start()
 
         full, pending, seq, n_chunks = "", "", 0, 0
         for chunk in streamer:
             if n_chunks == 0:
+                first_word.set()
                 latency.mark(req.id, "first_token_ms")
             n_chunks += 1
             full += chunk
@@ -2044,14 +2100,18 @@ def _process_prompt(req: PromptRequest):
                     speak(sentence, req, rate=rate, seq=seq)
                     seq += 1
         worker.join()
+        watchdog.cancel()
         latency.mark(req.id, "generation_done_ms")
         latency.mark(req.id, "new_tokens", value=n_chunks)
         del inputs
-        if torch.cuda.is_available() and not req.guide:
-            torch.cuda.empty_cache()  # (not after each guidance look: once a second it only costs time)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     if gen_error:
         print("[VLM ERROR]", "".join(traceback.format_exception(gen_error[0])))
+    if stalled.is_set():
+        model_stalled(req, time.time() - t_model)
+        return
     interrupted = cancel_generation.is_set() and dialogue_cut(full) is None
     if interrupted:
         latency.finish(req.id)
@@ -2767,10 +2827,10 @@ def obstacle_warning(text, kind):
     wasn't said (the watcher tries again)."""
     if kind == "vehicle" and vehicle_indoors():
         print(f"[OBSTACLES] Indoors, not said: {text}")
-        return True
+        return None  # (not said, and not to be tried again)
     with guide_lock:
         if not guide["on"]:
-            return True
+            return None
         priority = 3 if kind in ("stop", "vehicle") else 2
         if not guide_speech_slot(priority, time.time(), text, follow=kind == "follow"):
             return False
@@ -2790,6 +2850,54 @@ def on_obstacle_state(state):
     elif state == "missing":
         log_event("GUIDE", "Fast obstacle warnings are off: the detector is not installed. Close ARGUS and run "
                            " python install_obstacles.py  in the ARGUS folder (with the venv on).")
+
+
+# A question about the thing ARGUS just warned about ("what colour is the truck?") comes some seconds after
+# the warning, when the thing is often out of the picture (a walk test: "Stop! Truck coming.", then "কি রঙের
+# ট্রাক?" 10 s later, about a picture with no truck). It is asked about the warning's own picture instead.
+WARN_MEMORY_S = env_float("ARGUS_WARN_MEMORY", 30.0)
+_VEHICLE_WORDS = {"vehicle", "vehicles", "car", "cars", "truck", "trucks", "lorry", "bus", "motorbike", "motorcycle",
+                  "bike", "bicycle", "cycle", "rickshaw", "van", "auto", "cng", "taxi", "jeep"}
+_SAME_THING = {"truck": {"lorry"}, "motorbike": {"motorcycle", "bike"}, "bicycle": {"cycle", "bike"},
+               "person": {"man", "woman", "boy", "girl", "someone", "guy", "lady", "he", "she"},
+               "people": {"persons", "men", "women", "they"}}
+
+
+def warned_picture(question, now=None):
+    """(picture, note) when `question` asks about the thing of a recent warning that the detector no longer
+    sees, else None. The picture is cut around the thing (where the warning knew where it was)."""
+    memo = getattr(obstacle_watcher, "warned", None)
+    now = now or time.time()
+    if not memo or not memo.get("name") or now - memo["at"] > WARN_MEMORY_S or memo.get("frame") is None:
+        return None
+    words = normalize_command_text(question).split()
+    if not words or words[:2] == ["how", "many"] or words[:1] == ["count"]:
+        return None  # counting is about now
+    name = memo["name"]
+    names = set(name.split()) | _SAME_THING.get(name, set())
+    if name in argus_obstacles.VEHICLES or name in ("car", "bus", "truck", "motorbike", "bicycle"):
+        names |= _VEHICLE_WORDS
+    if now - memo["at"] <= 10.0:
+        names |= {"it", "that", "this"}  # "what is it?" right after "Stop! Obstacle ahead."
+    if not names & {w[:-1] if w.endswith("s") and w[:-1] in names else w for w in words}:
+        return None
+    classes = [k for k, v in argus_obstacles.OBSTACLES.items() if v == name] or [name]
+    if name != "obstacle" and obstacle_watcher.saw(classes, window=1.0):
+        return None  # still in view: the newest picture is better
+    frame = memo["frame"]
+    box = memo.get("box")
+    if box is not None:
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = box
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        bw, bh = max(x2 - x1, 0.4), max(y2 - y1, 0.4)  # the thing with room around it
+        x1, x2 = max(0.0, cx - bw * 0.75), min(1.0, cx + bw * 0.75)
+        y1, y2 = max(0.0, cy - bh * 0.75), min(1.0, cy + bh * 0.75)
+        frame = frame[int(y1 * h):max(int(y2 * h), int(y1 * h) + 32), int(x1 * w):max(int(x2 * w), int(x1 * w) + 32)]
+    age = now - memo["at"]
+    thing = "obstacle" if name == "obstacle" else name
+    return frame, (f"This picture is from {age:.0f} seconds ago, when you warned: \"{memo['text']}\" "
+                   f"The question is about that {thing}.")
 
 
 def on_depth_state(state):
@@ -3904,7 +4012,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-04 talk build"
+ARGUS_BUILD = "2026-12-04 talk build 2"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
