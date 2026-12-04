@@ -137,10 +137,16 @@ _COMMANDS_BN = {
     "stop guiding": ["গাইড বন্ধ করো", "গাইড বন্ধ করুন", "গাইড বন্ধ", "গাইড থামাও", "গাইড থামান", "গাইডিং বন্ধ করো",
                      "গাইডিং বন্ধ করুন", "পথ দেখানো বন্ধ করো", "পথ দেখানো বন্ধ করুন", "পথ দেখানো থামাও",
                      "স্টপ গাইডিং", "আমি পৌঁছে গেছি", "পৌঁছে গেছি"],
+    # (a walk test said "guide me" in English: the Bangla recognizer wrote only "গাইড", which was taken as a
+    # question; English said to it comes back in Bangla letters)
     "guide me": ["পথ দেখাও", "পথ দেখান", "আমাকে পথ দেখাও", "আমাকে পথ দেখান", "রাস্তা দেখাও", "রাস্তা দেখান",
                  "আমাকে রাস্তা দেখাও", "আমাকে রাস্তা দেখান", "গাইড করো", "গাইড করুন", "আমাকে গাইড করো",
                  "আমাকে গাইড করুন", "গাইড মি", "গাইড শুরু করো", "গাইড শুরু করুন", "পথ দেখানো শুরু করো",
-                 "আমাকে নিয়ে চলো", "আমাকে নিয়ে চলুন"],
+                 "আমাকে নিয়ে চলো", "আমাকে নিয়ে চলুন", "গাইড", "গাইড মে", "গাইড মী", "গাইডমি", "গাইড মি নাও",
+                 "গাইড মি নাউ", "গাইডিং", "গাইড শুরু", "গাইডিং শুরু করো", "গাইডিং শুরু করুন", "স্টার্ট গাইড",
+                 "স্টার্ট গাইডিং", "স্টার্ট গাইড মি", "পথ দেখিয়ে দাও", "পথ দেখিয়ে দিন", "রাস্তা দেখিয়ে দাও",
+                 "রাস্তা দেখিয়ে দিন", "আমাকে পথ দেখিয়ে দাও", "আমাকে পথ দেখিয়ে দিন", "পথ দেখাও তো",
+                 "হাঁটতে সাহায্য করো", "হাঁটতে সাহায্য করুন"],
     "say that again": ["আবার বলো", "আবার বলুন", "আরেকবার বলো", "আরেকবার বলুন", "আবার বল", "কী বললে", "কি বললে",
                        "কী বললেন", "কি বললেন", "বুঝিনি আবার বলো", "বুঝিনি আবার বলুন", "আবার বলবে"],
     "speak english": ["ইংরেজিতে বলো", "ইংরেজিতে বলুন", "ইংরেজিতে কথা বলো", "ইংরেজিতে কথা বলুন", "ইংলিশে বলো",
@@ -472,10 +478,28 @@ PHRASES_BN = {
     "Now indoors.": "এখন ঘরের ভেতরে।",
     "You seem to be outside.": "মনে হচ্ছে আপনি বাইরে আছেন।",
     "Point the camera at the road and ask again.": "ক্যামেরা রাস্তার দিকে ধরে আবার জিজ্ঞেস করুন।",
-    # people very close ahead (the obstacle detector): "Stop! Person ahead. Go left."
+    # people very close ahead (the obstacle detector): "Stop! Person ahead." and, if they stay, "Go left."
     "Person ahead.": "সামনে একজন মানুষ।",
-    "People ahead.": "সামনে অনেক মানুষ।",
+    "People ahead.": "সামনে মানুষ আছে।",
+    # stairs: no side, the walker decides whether to take them
+    "Stairs ahead, going up.": "সামনে উপরে ওঠার সিঁড়ি।",
+    "Stairs ahead, going down.": "সামনে নিচে নামার সিঁড়ি।",
+    "Stairs ahead.": "সামনে সিঁড়ি।",
 }
+# Calm walking guidance names only these things ("Ahead, door." -> "সামনে দরজা।", allnew.CALM_THINGS)
+CALM_BN = {
+    "escalator": "চলন্ত সিঁড়ি", "lift": "লিফট", "glass door": "কাঁচের দরজা", "closed door": "বন্ধ দরজা",
+    "open door": "খোলা দরজা", "door": "দরজা", "gate": "গেট", "ramp": "ঢালু পথ", "pillar": "পিলার", "pole": "খুঁটি",
+    "wall": "দেয়াল", "shop": "দোকান", "table": "টেবিল", "bench": "বেঞ্চ", "chairs": "চেয়ার", "railing": "রেলিং",
+    "plants": "গাছ", "dustbin": "ডাস্টবিন", "water": "পানি", "bus": "বাস", "truck": "ট্রাক", "car": "গাড়ি",
+    "rickshaw": "রিকশা", "motorbike": "মোটরসাইকেল", "road": "রাস্তা",
+    "bed": "খাট", "sofa": "সোফা", "sink": "বেসিন", "toilet": "টয়লেট", "fridge": "ফ্রিজ", "cupboard": "আলমারি",
+    "window": "জানালা", "TV": "টিভি", "curtain": "পর্দা", "counter": "কাউন্টার", "door handle": "দরজার হাতল",
+}
+for _word, _bn in CALM_BN.items():
+    PHRASES_BN[f"Ahead, {_word}."] = f"সামনে {_bn}।"
+    PHRASES_BN[f"On your left, {_word}."] = f"বামে {_bn}।"
+    PHRASES_BN[f"On your right, {_word}."] = f"ডানে {_bn}।"
 _PHRASE_KEYS = {" ".join(k.lower().split()): v for k, v in PHRASES_BN.items()}
 
 # Obstacles the walking guidance warns about (the same words as HAZARD_WORDS in allnew.py).
@@ -494,6 +518,8 @@ HAZARDS_BN = {
     "sofa": "সোফা", "couch": "সোফা", "bed": "খাট", "plant pot": "টবের গাছ", "toilet": "টয়লেট", "fridge": "ফ্রিজ",
     "suitcase": "স্যুটকেস", "sheep": "ভেড়া", "oven": "ওভেন",
     "closed door": "বন্ধ দরজা", "closed gate": "বন্ধ গেট",
+    # what the depth model finds close in the path (argus_obstacles.NEAR_WORDS)
+    "glass door": "কাঁচের দরজা", "stall": "দোকান", "board": "বোর্ড", "obstacle": "বাধা",
 }
 
 # Things people look for at home ("where is the fan switch?"), for the finder's sentences.
@@ -629,8 +655,16 @@ ROOMS = {
     "living room": (("living room", "drawing room", "sitting room", "lounge", "family room"), "বসার ঘর", "বসার ঘরে",
                     ("বসার ঘর", "ড্রয়িং রুম", "ড্রইং রুম", "ড্রয়িংরুম", "ড্রইংরুম", "লিভিং রুম")),
     "dining room": (("dining room", "dining area", "dining"), "খাবার ঘর", "খাবার ঘরে", ("খাবার ঘর", "ডাইনিং রুম", "ডাইনিং")),
-    "corridor": (("corridor", "hallway", "hall", "passage", "lobby", "entrance"), "করিডোর", "করিডোরে",
+    "corridor": (("corridor", "hallway", "passage", "passageway", "walkway"), "করিডোর", "করিডোরে",
                  ("করিডোর", "করিডর", "হলওয়ে")),
+    # public places (a walk test in a university heard "classroom" for its big open hall)
+    "lobby": (("lobby", "hall", "atrium", "foyer", "reception", "entrance", "waiting area", "concourse",
+               "auditorium", "mall", "terminal"), "লবি", "লবিতে", ("লবি", "হল", "হলরুম")),
+    "library": (("library", "reading hall"), "লাইব্রেরি", "লাইব্রেরিতে", ("লাইব্রেরি", "পাঠাগার")),
+    "canteen": (("canteen", "cafeteria", "food court", "restaurant", "cafe", "dining hall"), "ক্যান্টিন",
+                "ক্যান্টিনে", ("ক্যান্টিন", "ক্যাফেটেরিয়া")),
+    "campus": (("campus", "university", "college", "courtyard", "plaza", "school yard", "quadrangle"), "ক্যাম্পাস",
+               "ক্যাম্পাসে", ("ক্যাম্পাস",)),
     "stairs": (("stairs", "staircase", "stairway", "stairwell"), "সিঁড়ি", "সিঁড়িতে", ("সিঁড়ি",)),
     "balcony": (("balcony", "veranda", "verandah", "terrace", "porch"), "বারান্দা", "বারান্দায়",
                 ("বারান্দা", "ব্যালকনি", "ছাদ")),
