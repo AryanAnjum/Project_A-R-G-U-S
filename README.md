@@ -289,6 +289,22 @@ ahead."*, *"কতজন মানুষ?"*, *"which colour?"*. ARGUS is talking
 question spoken over its voice is taken when it has a question word ARGUS did not just say (its own
 *"থামুন! সামনে একজন মানুষ।"* heard back is not). The answer comes from the vision model with the newest
 picture, and guidance goes on after it. Other talk (*"thank you"*, people nearby) is not answered.
+A question about what ARGUS just warned about (*"কি রঙের ট্রাক?"* ten seconds after *"Stop! Truck
+coming."*, when the truck has gone by) is asked about the warning's own picture, cut around the truck
+(for 30 s, `ARGUS_WARN_MEMORY`), unless the detector still sees it. Questions while guiding use the
+guidance look's picture size and a short answer, and an answer whose first word has not come after 12 s
+(`ARGUS_FIRST_WORD_LIMIT`; a full graphics card on Windows gets very slow instead of failing) is stopped
+with *"Sorry, I could not answer in time. Please ask me again."*, so guidance never stops for it.
+Colour and vehicle questions in Bangla (*"কি কালারের গাড়ি?"*, *"ট্রাকটা কোন রঙের?"*, *"কোন গাড়ি?"*) have a fixed
+English form, and right after a warning they are about the warned vehicle even when another one is in view.
+
+On a street (the detector saw a vehicle or a traffic light lately) each guidance look also asks *"Is there a
+zebra crossing in this photo?"* about the lower middle of the picture; two yeses running give *"Careful!
+Zebra crossing ahead."* once per crossing (`ARGUS_CROSSING_CHECK=0` turns the check off). A traffic light
+the detector sees, street lights, construction (cones, road work) and parked scooters are named in the calm
+lines. *"Path clear, walk straight."* is said once, and again only after something else was said; any
+other calm line at most every 20 s (`ARGUS_GUIDE_REPEAT`). Whatever the model calls the middle part
+(*"Ave:"*, *"Alden:"*, *"Amenities:"*, *"Straight Ahead:"*), it is read as ahead.
 *"Am I through the door?"* (*"আমি কি দরজা পার হয়েছি?"*) looks for the door: *"Not yet. Door a little to
 your left, three steps."*, *"You are at the door."* or *"No door in front of you. You are in the
 kitchen."*
@@ -435,9 +451,13 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_MAX_NEW_TOKENS` | `384` | Longest reply (`ARGUS_OCR_MAX_NEW_TOKENS` = 448 for reading) |
 | `ARGUS_TTS_RATE` / `ARGUS_ASSIST_TTS_RATE` | `+0%` | Voice speed, e.g. `-10%` slower, `+10%` faster |
 | `ARGUS_GUIDE_INTERVAL` | `2.5` | Seconds between walking-guidance updates |
+| `ARGUS_GUIDE_REPEAT` | `20` | The same calm guidance line again at most this often ("Path clear" only once) |
+| `ARGUS_CROSSING_CHECK` | `1` | On streets, the zebra crossing check each guidance look; `0` = off |
 | `ARGUS_OBSTACLES` | `1` | Fast obstacle warnings while guiding (needs ultralytics, see *Blind guide*); `0` = off |
 | `ARGUS_DEPTH` | `1` | Depth warnings for poles, pillars, walls, glass doors while guiding (see *Blind guide*); `0` = off |
 | `ARGUS_GUIDE_LOOK_PX` | `768` | Picture size for the guidance look (smaller is faster) |
+| `ARGUS_WARN_MEMORY` | `30` | Seconds a warning's picture is kept for questions about it ("what colour is the truck?") |
+| `ARGUS_FIRST_WORD_LIMIT` / `ARGUS_GUIDE_FIRST_WORD_LIMIT` | `12` / `6` | Seconds without a first word before an answer / a guidance look is stopped |
 | `ARGUS_SIDE_LOOK_PX` | `448` | Picture size for the "which side is open" check while guiding |
 | `ARGUS_GUIDE_TTS_RATE` | `+15%` | Voice speed of guidance lines and warnings |
 | `ARGUS_OBSTACLE_UNLIKELY_CONF` | `0.75` | How sure the detector must be of a bed, toilet, sofa, fridge or oven to name it (a campus bench is not a bed) |
