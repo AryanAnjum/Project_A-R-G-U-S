@@ -283,6 +283,12 @@ The user can ask anything at the same time, without "Hey Argus" while guiding (*
 in the bathroom?"*, *"আমি কি বাথরুমে?"*, *"what colour is the car?"*): questions go first, and calm
 guidance keeps quiet while the phone hears the user talking (`user_speaking`) and while it is still
 speaking an answer; only warnings interrupt. *"Where am I?"* names the room with one short look.
+On the PC microphone, while guiding, a phrase is answered only when it asks something (a question word,
+*"tell"*, *"describe"*, *"বলো"*, or *"Argus"*): *"আমি কোথায়?"*, *"what car?"* right after *"Stop! Car
+ahead."*, *"কতজন মানুষ?"*, *"which colour?"*. ARGUS is talking nearly all the time while guiding, so a
+question spoken over its voice is taken when it has a question word ARGUS did not just say (its own
+*"থামুন! সামনে একজন মানুষ।"* heard back is not). The answer comes from the vision model with the newest
+picture, and guidance goes on after it. Other talk (*"thank you"*, people nearby) is not answered.
 *"Am I through the door?"* (*"আমি কি দরজা পার হয়েছি?"*) looks for the door: *"Not yet. Door a little to
 your left, three steps."*, *"You are at the door."* or *"No door in front of you. You are in the
 kitchen."*
@@ -304,7 +310,9 @@ newest look sees another room (walking from one room into the next) answers say 
 
 **How fast guidance is.** ARGUS looks again about a second after each look (`ARGUS_GUIDE_INTERVAL`,
 was 2.5 s), at 768 px (`ARGUS_GUIDE_LOOK_PX`), without waiting for its own voice to finish, stops the model
-as soon as the three parts are written, and drops a calm line whose picture is more than 3 s old when it
+as soon as the three parts are written (also when it names the middle *"Aisle:"*, *"Avenue:"* or *"Path:"*,
+at most 32 words), checks which side is open at 448 px (`ARGUS_SIDE_LOOK_PX`), says stairs as soon as the
+stairs check sees them (before the main look), speaks guidance 15% faster (`ARGUS_GUIDE_TTS_RATE`), and drops a calm line whose picture is more than 3 s old when it
 is ready, or 4.5 s old when its voice is ready (`ARGUS_GUIDE_STALE`, `ARGUS_GUIDE_LATE`). A warning whose
 picture is more than 2.5 s old by the time it would play is dropped too (the walker has passed it), and
 the next picture that still shows the thing warns again at once. In a walk test the lines came later and
@@ -329,6 +337,8 @@ the online Bangla voice's sound is kept on disk (`models/voice_cache`), so it pl
 the same voice. Calm lines are never said in the offline Bangla voice (a walk test heard a different voice
 for a few seconds, again and again); with no internet they are left out, while warnings still use the
 offline voice when they are not on disk yet. Start ARGUS once with internet so the sentences get kept.
+If Microsoft refuses the online voice (an old edge-tts gets HTTP 403), the dashboard says so once: close
+ARGUS and run `pip install -U edge-tts` with the venv on.
 
 Without the detector (not installed,
 or `ARGUS_OBSTACLES=0`) guidance still works with the depth model and the vision model, just slower to
@@ -428,6 +438,9 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_OBSTACLES` | `1` | Fast obstacle warnings while guiding (needs ultralytics, see *Blind guide*); `0` = off |
 | `ARGUS_DEPTH` | `1` | Depth warnings for poles, pillars, walls, glass doors while guiding (see *Blind guide*); `0` = off |
 | `ARGUS_GUIDE_LOOK_PX` | `768` | Picture size for the guidance look (smaller is faster) |
+| `ARGUS_SIDE_LOOK_PX` | `448` | Picture size for the "which side is open" check while guiding |
+| `ARGUS_GUIDE_TTS_RATE` | `+15%` | Voice speed of guidance lines and warnings |
+| `ARGUS_OBSTACLE_UNLIKELY_CONF` | `0.75` | How sure the detector must be of a bed, toilet, sofa, fridge or oven to name it (a campus bench is not a bed) |
 | `ARGUS_OBSTACLE_MODEL` / `ARGUS_OBSTACLE_CONF` | `yolo11s.pt` / `0.45` | Detector weights (downloaded into `models/`) and minimum confidence |
 | `ARGUS_DARK_LEVEL` | `25` | Average picture brightness (0-255) below which ARGUS says it is too dark to see instead of guessing; `0` = off |
 | `ARGUS_FIND_INTERVAL` / `ARGUS_FIND_TIMEOUT` | `2.0` / `60` | Seconds between "where is the..." updates, and how long ARGUS keeps looking |

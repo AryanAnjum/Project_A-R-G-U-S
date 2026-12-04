@@ -203,6 +203,32 @@ def _mms_wav(text, rate):
 EDGE_RETRY_S = float(os.getenv("ARGUS_TTS_EDGE_RETRY", "20"))
 EDGE_TIMEOUT_S = float(os.getenv("ARGUS_TTS_EDGE_TIMEOUT", "6"))
 _edge_failures = 0
+# allnew sets this to show a message on the dashboard. Called once when Microsoft refuses this PC's edge-tts
+# (HTTP 403: the edge-tts package is too old), because then every Bangla line uses the offline voice.
+on_problem = None
+_told = set()
+
+
+def _tell_once(key, message):
+    if key in _told:
+        return
+    _told.add(key)
+    print(f"[TTS] {message}")
+    if on_problem is not None:
+        try:
+            on_problem(message)
+        except Exception:
+            pass
+
+
+REFUSED_MSG = ("The online Bangla voice is refused on this PC (edge-tts is too old), so ARGUS uses the "
+               "offline voice. Close ARGUS, turn the venv on and run: pip install -U edge-tts")
+
+
+def _refused(exc):
+    """Microsoft refused the connection itself (an old edge-tts gets HTTP 403), not the internet."""
+    text = f"{type(exc).__name__} {exc}"
+    return "403" in text or "Handshake" in type(exc).__name__
 
 
 def _edge_bn(text, rate):
@@ -242,8 +268,11 @@ def _bangla(text, rate, offline_ok=True):
                 if not one_sentence:
                     _edge_failures += 1
                     _edge_down_until = time.time() + EDGE_RETRY_S * min(_edge_failures, 3)
+                if _refused(exc):
+                    _tell_once("refused", REFUSED_MSG)
+                this_one = "this sentence uses the offline voice." if offline_ok else "this sentence is left out."
                 print(f"[TTS] Online Bangla voice failed ({type(exc).__name__}: {exc}); "
-                      + ("this sentence uses the offline voice." if one_sentence else
+                      + (this_one if one_sentence else
                          f"offline voice for {int(_edge_down_until - time.time())} s, then online again. "
                          "If this PC has internet, run: pip install -U edge-tts"))
                 break
@@ -346,37 +375,52 @@ _warm_lock = threading.Lock()
 def warm(texts, lang="en", rate="+8%"):
     """Make the sentences said again and again ("থামুন!", "সামনে দেয়াল।") into sound in the background and
     keep them, so even the first warning starts at once. Sentences made before are read from disk. Waits
-    while a sentence is being made for someone (it must not hold that up); stops at the first failure."""
+    while a sentence is being made for someone (it must not hold that up). A sentence the online voice
+    refuses ("NoAudioReceived", it happens to single sentences) is tried once more and then skipped; no
+    internet stops the warm-up (the sentences are made when said)."""
     def run():
         if not _warm_lock.acquire(blocking=False):
             return  # already warming
-        made = 0
+        made, skipped = 0, []
         try:
             for text in texts:
                 if cached(text, lang, rate) is not None:
                     continue
-                while _live[0] > 0:
-                    time.sleep(0.1)
-                try:
-                    if lang == "bn" and not VOICES["bn"][0]:
-                        # online voice only: the offline one runs on the processor and would hold up
-                        # the sentences being said right now, and it is a different voice
-                        if BN_ENGINE == "mms" or time.time() < _edge_down_until:
+                for attempt in (1, 2):
+                    while _live[0] > 0:
+                        time.sleep(0.1)
+                    try:
+                        if lang == "bn" and not VOICES["bn"][0]:
+                            # online voice only: the offline one runs on the processor and would hold up
+                            # the sentences being said right now, and it is a different voice
+                            if BN_ENGINE == "mms" or time.time() < _edge_down_until:
+                                return
+                            audio = _edge_bn(text, rate)
+                            if not audio:
+                                raise RuntimeError("no audio")
+                            result = audio, "audio/mpeg"
+                            _remember((text, lang, rate), result)
+                            _disk_put(text, lang, rate, result)
+                        else:
+                            synthesize(text, lang, rate)
+                        made += 1
+                        break
+                    except Exception as exc:
+                        one_sentence = "NoAudioReceived" in type(exc).__name__ or "no audio" in str(exc).lower()
+                        if not one_sentence:
+                            if _refused(exc):
+                                _tell_once("refused", REFUSED_MSG)
+                            print(f"[TTS] Could not prepare \"{text}\" ({type(exc).__name__}); later sentences "
+                                  "are made when said.")
                             return
-                        result = _edge_bn(text, rate), "audio/mpeg"
-                        if not result[0]:
-                            return
-                        _remember((text, lang, rate), result)
-                        _disk_put(text, lang, rate, result)
-                    else:
-                        synthesize(text, lang, rate)
-                    made += 1
-                except Exception as exc:
-                    print(f"[TTS] Could not prepare \"{text}\" ({type(exc).__name__}); later sentences are made when said.")
-                    return
+                        if attempt == 2:
+                            skipped.append(text)
         finally:
             if made:
                 print(f"[TTS] {made} guidance sentences made into sound and kept.")
+            if skipped:
+                print(f"[TTS] The online voice refused {len(skipped)} sentence(s), made when said: "
+                      + " | ".join(skipped[:5]))
             _warm_lock.release()
 
     threading.Thread(target=run, daemon=True, name="tts-warm").start()

@@ -91,6 +91,15 @@ NEAR_BOTTOM = 0.9      # the box reaches the bottom tenth of the picture: within
 VERY_NEAR = 0.55       # it also fills more than this share of the picture's height or width: about one step
 REPEAT_S = 6.0         # the same warning again at most this often; while it stays, 12 s, then every 18 s
 WARN_CONF = float(os.getenv("ARGUS_OBSTACLE_WARN_CONF", "0.5"))  # surer than this to warn about it
+# Indoor-only things the detector also "sees" outside (a campus bench called a bed, a stall called an oven):
+# it must be much surer of these before ARGUS names them.
+UNLIKELY = {"bed", "toilet", "couch", "refrigerator", "oven"}
+UNLIKELY_CONF = float(os.getenv("ARGUS_OBSTACLE_UNLIKELY_CONF", "0.75"))
+
+
+def sure(d):
+    """The detector is sure enough of this box to warn about it."""
+    return d.conf >= (UNLIKELY_CONF if d.name in UNLIKELY else WARN_CONF)
 FORGET_S = 4.0         # not seen close for this long: the next time it shows up is a new warning
 
 # Words the vision-language model uses -> detector classes that show them. The detector double-checks
@@ -335,7 +344,7 @@ class Assessor:
         span = max(view.x1 - view.x0, 0.02)
         over = []
         for d in dets:
-            if d.conf < WARN_CONF or d.y2 < 0.45 or (d.name not in OBSTACLES and d.name != "person"):
+            if not sure(d) or d.y2 < 0.45 or (d.name not in OBSTACLES and d.name != "person"):
                 continue
             overlap = max(0.0, min(d.x2, view.x1) - max(d.x1, view.x0))
             if overlap < 0.3 * min(span, d.x2 - d.x1) and not view.x0 <= d.cx <= view.x1:
@@ -363,8 +372,8 @@ class Assessor:
         person who is still there; it belongs to the warning before it)."""
         now = time.time() if now is None else now
         self._undo = None
-        everyone = [d for d in dets if (d.name in OBSTACLES or d.name == "person") and d.conf >= WARN_CONF]
-        things = [d for d in dets if d.name in OBSTACLES and d.conf >= WARN_CONF]
+        everyone = [d for d in dets if (d.name in OBSTACLES or d.name == "person") and sure(d)]
+        things = [d for d in dets if d.name in OBSTACLES and sure(d)]
         said = self._coming(things, now)
         if said:
             return said, "vehicle"
