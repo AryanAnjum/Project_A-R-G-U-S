@@ -104,10 +104,11 @@ OCR_MAX_PX = int(os.getenv("ARGUS_OCR_MAX_PX", "1920"))
 # doesn't delay the first words, it only lets a full answer finish instead of being cut short.
 MAX_NEW_TOKENS = int(os.getenv("ARGUS_MAX_NEW_TOKENS", "384"))
 OCR_MAX_NEW_TOKENS = int(os.getenv("ARGUS_OCR_MAX_NEW_TOKENS", "448"))
-GUIDE_MAX_NEW_TOKENS = int(os.getenv("ARGUS_GUIDE_MAX_NEW_TOKENS", "48"))
+GUIDE_MAX_NEW_TOKENS = int(os.getenv("ARGUS_GUIDE_MAX_NEW_TOKENS", "32"))  # three short parts need 13 to 20
 # Voice speed, edge-tts style ("+0%" = normal, "-10%" = slower, "+10%" = faster).
 TTS_RATE = os.getenv("ARGUS_TTS_RATE", "+0%")
 ASSIST_TTS_RATE = os.getenv("ARGUS_ASSIST_TTS_RATE", TTS_RATE)
+GUIDE_TTS_RATE = os.getenv("ARGUS_GUIDE_TTS_RATE", "+15%")  # walking guidance speaks a little faster
 # Walking guidance: seconds between the end of one automatic look and the start of the next while "guide me"
 # is on. It was 2.5 s: with the model's own time and the voice, a new thing ahead was heard about 3 to 4 s
 # after the camera saw it, while the walker kept walking. Now ARGUS looks again about a second after each
@@ -512,6 +513,7 @@ except Exception as exc:
           "Install mediapipe and sentencepiece in this environment to enable it.")
 
 argus_tts.warm_up("en")
+argus_tts.on_problem = lambda message: log_event("VOICE", message)
 if argus_language.DEFAULT_LANGUAGE == "bn":
     argus_language.translator.ensure_loading()
 
@@ -1204,13 +1206,64 @@ def _in_order(words, pool):
 # Question words. ARGUS says sentences, not questions, so a phrase with a question word ARGUS didn't say is the
 # user's ("সামনে কে?" right after "সামনে টেবিল।", "is the door open?" after "Ahead, an open door.").
 _QUESTION_BN = ("কি", "কী", "কে", "কোথায়", "কোথা", "কোন", "কোনটা", "কোনদিকে", "কোন দিকে", "কেন", "কত", "কতদূর",
-                "কতদূরে", "কতটা", "কিভাবে", "কীভাবে", "কেমন", "কখন", "কার", "কাকে", "কিসের", "নাকি")
+                "কতদূরে", "কতটা", "কিভাবে", "কীভাবে", "কেমন", "কখন", "কার", "কাকে", "কিসের", "নাকি", "কতজন",
+                "কয়জন", "কয়টা", "কয়টি", "কতগুলো", "কোনটি")
 _QUESTION_EN = ("what", "where", "which", "who", "whom", "whose", "why", "how", "when", "is", "are", "am", "can",
                 "could", "should", "do", "does", "did", "will", "would", "any", "anything", "anyone", "ki", "ke",
                 "kothay", "kon", "keno", "koto", "kivabe", "kemon", "kokhon")
 QUESTION_WORDS = ({w for p in _QUESTION_BN for w in argus_language.normalize_bn(p).split()}
                   | {argus_language.to_latin(w) for p in _QUESTION_BN for w in argus_language.normalize_bn(p).split()}
                   | set(_QUESTION_EN))
+# Asking without a question word: "describe this", "read this", "বলো তো", "খুঁজে দাও".
+_ASK_BN = ("বলো", "বলুন", "বলেন", "বল", "দেখো", "দেখাও", "দেখান", "খুঁজে", "খোঁজো", "খুঁজুন", "পড়ো", "পড়ুন", "পড়",
+           "নিয়ে", "চলো", "বর্ণনা")
+_ASK_EN = ("describe", "tell", "read", "find", "show", "look", "count", "check", "explain", "take", "help", "repeat",
+           "bolo", "dekho", "khuje", "poro")
+ASK_WORDS = (QUESTION_WORDS | {w for p in _ASK_BN for w in argus_language.normalize_bn(p).split()}
+             | {argus_language.to_latin(w) for p in _ASK_BN for w in argus_language.normalize_bn(p).split()}
+             | set(_ASK_EN))
+
+
+_WH_EN = {"what", "where", "which", "who", "whose", "why", "how", "when"}
+
+
+def user_asks(text):
+    """True when a phrase asks ARGUS something: a question word, a request word or ARGUS's name. While
+    guiding, other talk (the user chatting, people nearby) is not answered."""
+    native, latin = _echo_forms(text)
+    words = set(native.split()) | set(latin.split())
+    if "argus" in words or argus_language.find_wake(text)[0]:
+        return True
+    if argus_language.has_bengali(text):
+        return bool(words & ASK_WORDS)
+    # English: a request or question word first ("is the door open?", "tell me..."), or a wh-word anywhere
+    # ("I want to know where I am"); "the car is red" is talk, not a question
+    first = [w for w in native.split() if w not in ("hey", "ok", "okay", "so", "and", "please", "now")][:1]
+    return bool(set(first) & ASK_WORDS) or bool(words & _WH_EN)
+
+
+def question_over_argus(heard, now=None, window_s=15.0):
+    """A phrase heard while ARGUS was talking (while guiding it nearly always is) is the user's when it asks
+    with a word ARGUS did not just say ("আমি কোথায়?", "what car?", "কতজন মানুষ?") or calls ARGUS by name.
+    A walk test asked "Hey Argus, where am I?" again and again over the guidance and was never answered."""
+    now = now or time.time()
+    native, latin = _echo_forms(heard)
+    if not native.split():
+        return False
+    if argus_language.find_wake(heard)[0] or re.search(r"\b(?:hey|hi|ok|okay)\s+ar\w*gus\b", latin):
+        return True
+    said = set()
+    for t, text in list(recent_speech):
+        if now - t <= window_s:
+            said.update(text.split())
+            said.update(_echo_forms(text)[1].split())
+    if argus_language.has_bengali(heard):
+        words = native.split() + latin.split()  # Bangla asks at the end too: "আমি কোথায়?"
+    else:
+        # English: the question word comes first ("what car?", "where am I?"); Whisper's guesses at other
+        # sounds ("This is the first time...") are not questions
+        words = [w for w in native.split() if w not in ("hey", "ok", "okay", "argus", "so", "and", "please")][:1]
+    return any(w in ASK_WORDS and w not in said for w in words)
 
 
 def phone_heard_own_voice(client, text, strict=False, now=None):
@@ -1723,8 +1776,10 @@ def guidance_complete(text):
     lines = (text or "").split("\n")
     finished = "\n".join(lines[:-1])  # the last line may still be growing
     found = {k.upper() for k, v in GUIDE_FIELD.findall(finished) if v.strip()}
-    found = {"AHEAD" if k in ("MIDDLE", "CENTER", "CENTRE", "FRONT") else k for k in found}
-    return {"LEFT", "AHEAD", "RIGHT"} <= found
+    found = {"AHEAD" if k in AHEAD_KEYS else k for k in found}
+    # Right is the last part; extra lines ("Abrasions: None", "Trees: No trees visible.") only cost time
+    done_lines = len([l for l in lines[:-1] if l.strip()])
+    return "RIGHT" in found or (done_lines >= 3 and "AHEAD" in found) or done_lines >= 4
 
 
 META_SENTENCE = re.compile(r"^\s*(?:the user|user)\s+(?:is|was|wants|asked|asks|would like|wishes|needs)\b[^.!?]*[.!?]\s*",
@@ -1874,6 +1929,11 @@ def _process_prompt(req: PromptRequest):
                 guide["stairs_way"], guide["stairs_way_at"] = way, time.time()
         if stairs:
             print(f"[STAIRS] Stairs ahead ({guide.get('stairs_way') or 'up or down not known'})")
+            if say_stairs_now(req, stairs):
+                with guide_lock:  # (a calm line would wait after the warning anyway: no main look now)
+                    guide["in_flight"] = False
+                    guide["last_done"] = time.time()
+                return
     if assistive and prompt_key in ("nav", "general", "crossing"):
         # The road rule only where there may be a road: indoors never, and when the place isn't known yet,
         # only for a question about roads or traffic.
@@ -1924,7 +1984,7 @@ def _process_prompt(req: PromptRequest):
         send_reply(req, {"event": "argus_reply_start", "id": req.id, "mode": req.mode, "ocr": ocr,
                          "route": prompt_key})
 
-    rate = ASSIST_TTS_RATE if assistive else TTS_RATE
+    rate = GUIDE_TTS_RATE if req.guide else ASSIST_TTS_RATE if assistive else TTS_RATE
     with vlm_lock:
         text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         image_inputs, video_inputs = process_vision_info(messages)
@@ -1987,8 +2047,8 @@ def _process_prompt(req: PromptRequest):
         latency.mark(req.id, "generation_done_ms")
         latency.mark(req.id, "new_tokens", value=n_chunks)
         del inputs
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if torch.cuda.is_available() and not req.guide:
+            torch.cuda.empty_cache()  # (not after each guidance look: once a second it only costs time)
 
     if gen_error:
         print("[VLM ERROR]", "".join(traceback.format_exception(gen_error[0])))
@@ -2000,7 +2060,7 @@ def _process_prompt(req: PromptRequest):
     if req.guide:
         print(f"[GUIDE TIMING] Look: picture {t_model - req.frame_at:.2f} s old at the start, model "
               f"{time.time() - t_model:.2f} s ({n_chunks} tokens{', stopped early' if guide_done.is_set() else ''})")
-        finish_guide_update(req, full, rate, frame, stairs=stairs)
+        finish_guide_update(req, full, rate, frame, stairs=stairs, stairs_counted=stairs is not None)
         return
     answer = clean_reply(full)
     tail = clean_reply(pending)
@@ -2070,8 +2130,11 @@ def set_pc_mode(mode, voice=False, language=None):
 
 
 def start_guide(origin="pc", requester=None, announce=True):
+    global assistant_state
     if origin == "pc":
         set_pc_mode("assistive")
+        # guiding from the PC (also from the dashboard's button): questions need no "Hey Argus" first
+        assistant_state = "active"
     with guide_lock:
         guide.update(on=True, origin=origin, requester=requester, last_done=0.0, last_text="",
                      clear_said=0.0, in_flight=False, target="", resume_guide=False, dark_count=0, hold_until=0.0,
@@ -2139,8 +2202,10 @@ def stop_guide(message=None):
         speak(message, origin=origin, requester=requester, rate=ASSIST_TTS_RATE)
 
 
-GUIDE_FIELD = re.compile(r"^\s*[-*]?\s*(LEFT|AHEAD|MIDDLE|CENTER|CENTRE|FRONT|RIGHT)\s*(?:SIDE)?\s*[:=-]\s*(.*)$",
-                         re.IGNORECASE | re.MULTILINE)
+GUIDE_FIELD = re.compile(r"^\s*[-*]?\s*(LEFT|AHEAD|MIDDLE|CENTER|CENTRE|FRONT|AISLE|AVENUE|ATRIUMS?|PATH|RIGHT)\s*"
+                         r"(?:SIDE)?\s*[:=-]\s*(.*)$", re.IGNORECASE | re.MULTILINE)
+# The fine-tuned model often writes "Aisle:", "Avenue:" or "Atrium:" for the middle part (walk-test logs)
+AHEAD_KEYS = ("MIDDLE", "CENTER", "CENTRE", "FRONT", "AISLE", "AVENUE", "ATRIUM", "ATRIUMS", "PATH")
 # Things worth warning a blind walker about. People are left out on purpose: they see the user and make way.
 HAZARD_WORDS = re.compile(
     r"\b(cars?|bus(?:es)?|trucks?|lorry|lorries|vans?|rickshaws?|cngs?|auto rickshaws?|motorbikes?|motorcycles?|"
@@ -2223,7 +2288,7 @@ def parse_guidance(raw):
     fields = {}
     for key, val in GUIDE_FIELD.findall(raw or ""):
         key = key.upper()
-        key = "AHEAD" if key in ("MIDDLE", "CENTER", "CENTRE", "FRONT") else key
+        key = "AHEAD" if key in AHEAD_KEYS else key
         if key not in fields:
             fields[key] = _tidy(val)
     return fields if fields.get("AHEAD") or fields.get("LEFT") or fields.get("RIGHT") else None
@@ -2505,11 +2570,13 @@ def stairs_way(frame):
     return "down" if re.search(r"\bdown", raw) else "up" if re.search(r"\bup\b", raw) else None
 
 
-def stairs_news(stairs, fields, now):
+def stairs_news(stairs, fields, now, add=True):
     """The stairs warning to say now, or "". Call with guide_lock held. Stairs count when the stairs check
-    saw them in two looks running, or once while the main look also names them."""
+    saw them in two looks running, or once while the main look also names them. add=False: this look's
+    stairs check was counted already (say_stairs_now)."""
     hist = guide.setdefault("stairs_hist", deque(maxlen=4))
-    hist.append((now, stairs))
+    if add:
+        hist.append((now, stairs))
     recent = [a for t, a in hist if a and now - t <= 6.0]
     named = bool(fields and STAIRS_WORDS.search(fields.get("AHEAD", "") or ""))
     if not (len(recent) >= 2 or (stairs and named)):
@@ -2525,7 +2592,24 @@ def stairs_news(stairs, fields, now):
         way, "Careful! Stairs ahead.")
 
 
-def finish_guide_update(req, raw, rate, frame=None, stairs=None):
+def say_stairs_now(req, stairs):
+    """Stairs seen in two looks running: warned at once, before the main look (which made the warning come
+    2 to 4 s after its picture in a walk test). True when it was said."""
+    now = time.time()
+    with guide_lock:
+        if not guide["on"] or guide["target"]:
+            return False
+        answer = stairs_news(stairs, None, now)
+        if not answer or not guide_speech_slot(2, now, answer):
+            return False
+        guide["stairs_pending"] = False
+        guide["last_text"] = normalize_command_text(answer)
+        guide["clear_said"] = now
+    announce_guidance(req, answer, True, GUIDE_TTS_RATE, late_s=STAIRS_LATE_S)
+    return True
+
+
+def finish_guide_update(req, raw, rate, frame=None, stairs=None, stairs_counted=False):
     """Speak a guidance update: the stairs warning, or a calm line (the same one at most every GUIDE_REPEAT_S).
     Things close in the way are warned about by the obstacle watcher (detector and depth model), which looks
     at every picture; with no depth model, the model's own "wall ahead" still gives a warning here."""
@@ -2540,7 +2624,8 @@ def finish_guide_update(req, raw, rate, frame=None, stairs=None):
         obstacle_watcher.vlm_hint(fields.get("AHEAD", ""))
     now = time.time()
     with guide_lock:
-        warn_stairs = stairs_news(stairs, fields, now) if guide["on"] and not guide["target"] else ""
+        warn_stairs = stairs_news(stairs, fields, now, add=not stairs_counted) \
+            if guide["on"] and not guide["target"] else ""
     answer, urgent = "", False
     if warn_stairs:
         answer, urgent = warn_stairs, True
@@ -2617,7 +2702,7 @@ def warm_guide_voice(origin, requester):
     if lang == "bn":
         texts = [b for b in (argus_language.to_bangla(t) for t in texts) if b]
         texts = [part for t in texts for part in argus_language.split_sentences(t)]
-    argus_tts.warm(texts, lang, ASSIST_TTS_RATE)
+    argus_tts.warm(texts, lang, GUIDE_TTS_RATE)
 
 
 # At start too (kept on disk after the first time), so the first walk's warnings play at once.
@@ -2695,7 +2780,7 @@ def obstacle_warning(text, kind):
     print(f"[OBSTACLES] {text}")
     req = PromptRequest(text, origin, requester, "assistive", stream_audio=False, guide=True,
                         frame_at=obstacle_watcher.last_frame_at)
-    announce_guidance(req, text, True, ASSIST_TTS_RATE, late_s=WARN_LATE_S, beep=kind != "follow")
+    announce_guidance(req, text, True, GUIDE_TTS_RATE, late_s=WARN_LATE_S, beep=kind != "follow")
     return True
 
 
@@ -3116,6 +3201,7 @@ def short_look(frame, prompt, max_new_tokens=10, max_px=None):
 
 
 HALF_QUESTION = "Is there a {thing} in this photo? Answer only yes or no."
+SIDE_LOOK_PX = int(os.getenv("ARGUS_SIDE_LOOK_PX", "448"))
 
 
 def _says_yes(raw):
@@ -3132,8 +3218,9 @@ def side_by_halves(frame, thing):
     cut = int(w * 0.55)
     question = HALF_QUESTION.format(thing=thing)
     try:
-        left = _says_yes(short_look(frame[:, :cut], question, max_new_tokens=3, max_px=GUIDE_LOOK_PX))
-        right = _says_yes(short_look(frame[:, w - cut:], question, max_new_tokens=3, max_px=GUIDE_LOOK_PX))
+        # (small pictures: a yes / no about a door needs no detail, and it holds up the line being said)
+        left = _says_yes(short_look(frame[:, :cut], question, max_new_tokens=3, max_px=SIDE_LOOK_PX))
+        right = _says_yes(short_look(frame[:, w - cut:], question, max_new_tokens=3, max_px=SIDE_LOOK_PX))
     except Exception as exc:
         print(f"[SIDE] Check failed ({type(exc).__name__}: {exc})")
         return None
@@ -3664,8 +3751,9 @@ def audio_worker():
             stt_start = time.time()
             bangla = BANGLA_STT != "off" and reply_language("pc") == "bn"
             bn_future = None
-            if bangla and assistant_state != "idle" and (not overlapped or clip_s <= 3.0):
-                # Awake: every phrase may be Bangla. While ARGUS talks only short phrases ("থামো") are sent.
+            if bangla and assistant_state != "idle" and (not overlapped or clip_s <= (6.0 if guide["on"] else 3.0)):
+                # Awake: every phrase may be Bangla. While ARGUS talks only short phrases ("থামো") are sent
+                # (while guiding ARGUS talks nearly all the time, so questions up to 6 s too).
                 bn_future = bn_pool.submit(recognize_bangla, audio)
             heard = transcribe(audio)
             if bangla:
@@ -3687,7 +3775,11 @@ def audio_worker():
                 if bn_text:
                     english_command = heard and (is_stop_command(heard) or is_sleep_command(heard) or
                                                  is_guide_stop(heard))
-                    if not english_command:  # English "okay stop" still works as it is
+                    english_question = (heard and assistant_state != "idle" and question_over_argus(heard)
+                                        and not question_over_argus(bn_text)
+                                        and not argus_language.bangla_command(bn_text))
+                    if not english_command and not english_question:
+                        # (English "okay stop" and an English question, "what car?", stay as they are)
                         heard = bangla_heard(bn_text, english_wake, assistant_state == "idle")
                 elif bn_text == "" and not english_wake and heard and not (
                         is_stop_command(heard) or is_sleep_command(heard) or is_guide_stop(heard)):
@@ -3704,9 +3796,10 @@ def audio_worker():
             if is_own_echo(heard):
                 print(f"[VOICE] Ignored (sounds like ARGUS's own reply): {heard!r}")
                 continue
-            if overlapped and (BARGE_IN != "all" or reply_language("pc") == "bn"):
+            if overlapped and (BARGE_IN != "all" or reply_language("pc") == "bn") and not question_over_argus(heard):
                 # ARGUS_BARGE_IN=stop: only "stop" / "goodbye" interrupt. The same holds while ARGUS speaks
-                # Bangla: the echo filter compares English text, so it can't tell ARGUS's Bangla voice apart.
+                # Bangla, unless the phrase asks something in words ARGUS didn't just say (a question).
+                print(f"[VOICE] Not taken (said while ARGUS was talking, not a question): {heard!r}")
                 continue
 
             if assistant_state == "idle":
@@ -3761,6 +3854,11 @@ def audio_worker():
             if is_repeat_command(heard):
                 repeat_last("pc")
                 continue
+            if guide["on"]:
+                if not user_asks(heard):
+                    print(f"[VOICE] Guiding: not a question, not answered: {heard!r}")
+                    continue
+                hold_guide(3.0)  # the answer first; guidance goes on after it
             mode = ws_manager.pc_mode if ws_manager.pc_mode != "slt" else "live"
             prompt_queue.put(PromptRequest(heard, "pc", None, mode, ocr=False,
                                            t0=speech_end, stt_ms=stt_ms))
@@ -3806,7 +3904,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-04 walk build 2"
+ARGUS_BUILD = "2026-12-04 talk build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
