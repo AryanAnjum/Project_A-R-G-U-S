@@ -59,6 +59,7 @@ from transformers import (AutoProcessor, Qwen2VLForConditionalGeneration, Stoppi
 import argus_cameras
 import argus_connect
 import argus_language
+import argus_mic
 import argus_obstacles
 import argus_scene
 import argus_tts
@@ -147,6 +148,13 @@ WHISPER_COMPUTE_TYPE = os.getenv("ARGUS_WHISPER_COMPUTE_TYPE", "float16" if WHIS
 PAUSE_THRESHOLD = env_float("ARGUS_PAUSE_THRESHOLD", 1.0)
 # Longest single question, in seconds.
 MAX_PHRASE_S = env_float("ARGUS_MAX_PHRASE", 30.0)
+# The PC microphone: "argus" (argus_mic.py: the speech level is measured only while ARGUS is quiet, so a
+# normal voice is heard while guiding) or "sr" (speech_recognition's own listen(), as before).
+MIC_LISTENER = os.getenv("ARGUS_MIC_LISTENER", "argus").lower()
+# Speech starts at the room's level times this (lower = more sensitive, e.g. 1.6 in a quiet room).
+MIC_SENSITIVITY = env_float("ARGUS_MIC_SENSITIVITY", 2.0)
+MIC_THRESHOLD = env_float("ARGUS_MIC_THRESHOLD", 0.0)  # a fixed speech level instead (0 = measured)
+GUIDE_MAX_PHRASE_S = 10.0  # while guiding, a question is short (and ARGUS's voice must not stretch it)
 # Seconds to ignore the mic after ARGUS stops talking, so room echo isn't heard as a question.
 # 0 = listen again the moment ARGUS stops (best with earphones). With loudspeakers, 0.5-0.8 helps.
 ECHO_GUARD_S = env_float("ARGUS_ECHO_GUARD", 0.0)
@@ -764,9 +772,13 @@ sentence_timings = SentenceTimings(os.path.join(os.path.dirname(LATENCY_LOG), "s
 # ==========================================
 # 5. AUDIO OUTPUT (BEEPS & TTS WITH BARGE-IN)
 # ==========================================
+_beep_until = [0.0]
+
+
 def play_beep(frequency=1800, duration=120):
     if winsound is None:
         return
+    _beep_until[0] = time.time() + duration / 1000.0 + 0.05  # (the microphone hears it: not the user)
     try:
         winsound.Beep(frequency, duration)
     except Exception:
@@ -813,12 +825,20 @@ pc_synth_queue = queue.Queue()
 pc_play_queue = queue.Queue(maxsize=4)
 phone_tts_queue = queue.Queue()
 tts_playing = threading.Event()  # set while PC speech is queued or playing
+pc_audio_on = threading.Event()  # set while ARGUS's voice is actually coming out of this PC's speakers
 pc_generating = threading.Event()  # set while a PC reply is being generated
 pending_pc_speech = 0
 pending_pc_lock = threading.Lock()
 last_tts_end = 0.0
 last_tts_start = 0.0
 recent_speech = deque(maxlen=30)  # (time, normalized text) of what ARGUS said, for the echo filter
+
+
+def argus_audible():
+    """ARGUS's own sound is coming out of this PC right now (its voice, a beep): the microphone hears it."""
+    now = time.time()
+    return (pc_audio_on.is_set() or now < _beep_until[0]
+            or (ECHO_GUARD_S > 0 and now - last_tts_end < ECHO_GUARD_S))
 
 
 def pc_busy():
@@ -877,7 +897,20 @@ def interrupt_tts():
     _pc_speech_done(count=10 ** 6)
 
 
+# A user's question is waiting: the guidance look in progress stops and gives way (a walk test waited
+# 2-4 s behind a look, a stairs check and a side check before the model even saw the question).
+question_waiting = threading.Event()
+
+
+def ask_model(req):
+    """Queue a question (not guidance) for the model."""
+    if not req.guide:
+        question_waiting.set()
+    prompt_queue.put(req)
+
+
 def clear_pending_prompts():
+    question_waiting.clear()
     _drain(prompt_queue)
     with guide_lock:
         guide["in_flight"] = False  # a queued guidance update may have been dropped
@@ -931,6 +964,7 @@ def pc_play_worker():
             recent_speech.append((last_tts_start, normalize_command_text(item.text)))
             if item.spoken and item.spoken != item.text:  # Bangla: what the microphone will actually hear
                 recent_speech.append((last_tts_start, argus_language.normalize_bn(item.spoken)))
+            pc_audio_on.set()
             pygame.mixer.music.play()
             note_guide_timing(item, last_tts_start)
             if item.seq == 0 and item.req_id:
@@ -947,6 +981,7 @@ def pc_play_worker():
         except Exception as exc:
             print(f"[TTS PLAYBACK ERROR] {type(exc).__name__}: {exc}")
         finally:
+            pc_audio_on.clear()
             try:
                 pygame.mixer.music.unload()
             except Exception:
@@ -1759,6 +1794,23 @@ def no_frame_message(req, source):
     return "I can't see the camera right now. Turn the camera on and ask again."
 
 
+class GiveWayCriteria(StoppingCriteria):
+    """Stops a guidance look when a user's question is waiting."""
+    def __init__(self, req):
+        self.req = req
+
+    def __call__(self, input_ids, scores, **kwargs):
+        return bool(self.req.guide and question_waiting.is_set())
+
+
+def gives_way(req):
+    """A guidance look that should stop now: a user's question is waiting. (Then nothing is said for it.)"""
+    if req.guide and question_waiting.is_set():
+        print("[GUIDE] Look stopped: your question goes first.")
+        return True
+    return False
+
+
 class CancelCriteria(StoppingCriteria):
     def __call__(self, input_ids, scores, **kwargs):
         return cancel_generation.is_set()
@@ -1845,6 +1897,10 @@ def process_prompt(req: PromptRequest):
 
 def _process_prompt(req: PromptRequest):
     cancel_generation.clear()
+    if not req.guide:
+        question_waiting.clear()  # (this is the question)
+    elif gives_way(req):
+        return
     queue_ms = int((time.time() - req.t0) * 1000)
     bangla = not req.guide and argus_language.has_bengali(req.text)
     bangla_far = argus_language.bangla_distance(req.text) if bangla else None
@@ -1960,6 +2016,8 @@ def _process_prompt(req: PromptRequest):
     stairs = None
     if req.guide:
         stairs = stairs_look(frame)  # stairs or steps in the middle of the picture? (a quick yes / no)
+        if gives_way(req):
+            return
         if stairs and time.time() - guide.get("stairs_way_at", 0.0) > 6.0:
             way = stairs_way(frame)
             with guide_lock:
@@ -1978,6 +2036,8 @@ def _process_prompt(req: PromptRequest):
                     guide["in_flight"] = False
                     guide["last_done"] = time.time()
                 return
+        if gives_way(req):
+            return
     if assistive and prompt_key in ("nav", "general", "crossing"):
         # The road rule only where there may be a road: indoors never, and when the place isn't known yet,
         # only for a question about roads or traffic.
@@ -2047,7 +2107,8 @@ def _process_prompt(req: PromptRequest):
                           max_new_tokens=(GUIDE_MAX_NEW_TOKENS if req.guide else
                                           OCR_MAX_NEW_TOKENS if ocr else
                                           GUIDING_ANSWER_MAX_NEW_TOKENS if asked_guiding else MAX_NEW_TOKENS),
-                          stopping_criteria=StoppingCriteriaList([CancelCriteria(), DoneCriteria(guide_done)]))
+                          stopping_criteria=StoppingCriteriaList([CancelCriteria(), DoneCriteria(guide_done),
+                                                                  GiveWayCriteria(req)]))
         t_model = time.time()
         gen_error = []
 
@@ -2124,6 +2185,8 @@ def _process_prompt(req: PromptRequest):
         latency.finish(req.id)
         return
 
+    if gives_way(req):
+        return
     if req.guide:
         print(f"[GUIDE TIMING] Look: picture {t_model - req.frame_at:.2f} s old at the start, model "
               f"{time.time() - t_model:.2f} s ({n_chunks} tokens{', stopped early' if guide_done.is_set() else ''})")
@@ -3835,9 +3898,10 @@ def audio_worker():
 
     try:
         mic = sr.Microphone()
-        with mic as source:
-            recognizer.adjust_for_ambient_noise(source, duration=1.2)
-        print("[AUDIO] Microphone calibrated and active.")
+        if MIC_LISTENER == "sr":
+            with mic as source:
+                recognizer.adjust_for_ambient_noise(source, duration=1.2)
+            print("[AUDIO] Microphone calibrated and active.")
         mic_available = True
     except Exception as e:
         print(f"[AUDIO ERROR] No microphone detected: {e}")
@@ -3930,38 +3994,85 @@ def audio_worker():
             return True
         return False
 
+    phrases = None
+    if MIC_LISTENER != "sr":
+        # One microphone stream, open all the time, read in its own thread (argus_mic.py).
+        phrases = queue.Queue(maxsize=4)
+        hold_note = {"at": 0.0, "miss": 0.0}
+
+        def user_talking(audible):
+            # The user is speaking while ARGUS is quiet: no calm guidance line starts over them
+            now = time.time()
+            if guide["on"] and not audible and now - hold_note["at"] > 0.25:
+                hold_note["at"] = now
+                hold_guide(1.5)
+
+        def near_miss(level, need):
+            if time.time() - hold_note["miss"] > 60:
+                hold_note["miss"] = time.time()
+                log_event("AUDIO", f"Heard a sound just under the speech level ({level:.0f}, speech starts at "
+                                   f"{need:.0f}). If that was you, speak a little closer to the microphone, or "
+                                   "set ARGUS_MIC_SENSITIVITY=1.6 (more sensitive).")
+
+        argus_mic.MicListener(
+            sr.Microphone, phrases, enabled=lambda: mic_enabled, audible=argus_audible,
+            max_phrase_s=lambda: (GUIDE_MAX_PHRASE_S if guide["on"] else
+                                  6.0 if assistant_state == "idle" else MAX_PHRASE_S),
+            segmenter_kw=dict(sensitivity=MIC_SENSITIVITY, fixed=MIC_THRESHOLD, pause_s=PAUSE_THRESHOLD,
+                              on_start=user_talking, on_buffer=user_talking, on_near_miss=near_miss),
+            busy=pc_busy).start()
+
     while system_is_running:
         try:
             if not mic_enabled:
                 time.sleep(0.2)
                 continue
 
-            if ECHO_GUARD_S > 0 and not pc_busy() and time.time() - last_tts_end < ECHO_GUARD_S:
-                time.sleep(0.02)  # optional pause for loudspeaker setups (0 by default)
-                continue
+            if phrases is not None:
+                try:
+                    phrase, rate, width = phrases.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                if not mic_enabled or time.time() - phrase.end > 15:
+                    continue  # (switched off meanwhile, or understanding fell far behind)
+                # quiet speech is made louder for the recognizers
+                audio = sr.AudioData(argus_mic.louder(phrase.frames, width), rate, width)
+                clip_s = phrase.speech_end - phrase.start
+                phrase_start, speech_end = phrase.start, phrase.speech_end
+                # Was ARGUS's voice playing while the user spoke? (exactly: a question right after ARGUS's
+                # line is not "said over ARGUS")
+                overlapped = phrase.during_audio
+                busy_end = phrase.busy  # ARGUS was answering or about to speak when the phrase ended
+                print(f"[AUDIO] Phrase {clip_s:.1f} s, loudest {phrase.peak:.0f}"
+                      f"{', over ARGUS' + chr(39) + 's voice' if phrase.during_audio else ''}")
+            else:
+                if ECHO_GUARD_S > 0 and not pc_busy() and time.time() - last_tts_end < ECHO_GUARD_S:
+                    time.sleep(0.02)  # optional pause for loudspeaker setups (0 by default)
+                    continue
 
-            # The mic is always open, also while ARGUS is talking, so you can interrupt at any time.
-            idle = assistant_state == "idle"
-            try:
-                with mic as source:
-                    audio = recognizer.listen(source, timeout=8.0 if not idle else 2.0,
-                                              phrase_time_limit=MAX_PHRASE_S if not idle else 6.0)
-            except sr.WaitTimeoutError:
-                continue
-            now = time.time()
-            speech_end = now - PAUSE_THRESHOLD
-            # When did this phrase start? (the clip runs from the first sound to the end of the pause)
-            clip_s = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
-            phrase_start = now - clip_s
-            # Was ARGUS talking at any point while this phrase was spoken?
-            overlapped = pc_busy() or last_tts_end >= phrase_start
+                # The mic is always open, also while ARGUS is talking, so you can interrupt at any time.
+                idle = assistant_state == "idle"
+                try:
+                    with mic as source:
+                        audio = recognizer.listen(source, timeout=8.0 if not idle else 2.0,
+                                                  phrase_time_limit=MAX_PHRASE_S if not idle else 6.0)
+                except sr.WaitTimeoutError:
+                    continue
+                now = time.time()
+                speech_end = now - PAUSE_THRESHOLD
+                # When did this phrase start? (the clip runs from the first sound to the end of the pause)
+                clip_s = len(audio.frame_data) / float(audio.sample_rate * audio.sample_width)
+                phrase_start = now - clip_s
+                # Was ARGUS talking at any point while this phrase was spoken?
+                overlapped = pc_busy() or last_tts_end >= phrase_start
+                busy_end = overlapped
 
             stt_start = time.time()
             bangla = BANGLA_STT != "off" and reply_language("pc") == "bn"
             bn_future = None
-            if bangla and assistant_state != "idle" and (not overlapped or clip_s <= (6.0 if guide["on"] else 3.0)):
+            if bangla and assistant_state != "idle" and (not overlapped or clip_s <= (8.0 if guide["on"] else 3.0)):
                 # Awake: every phrase may be Bangla. While ARGUS talks only short phrases ("থামো") are sent
-                # (while guiding ARGUS talks nearly all the time, so questions up to 6 s too).
+                # (while guiding ARGUS talks nearly all the time, so questions up to 8 s too).
                 bn_future = bn_pool.submit(recognize_bangla, audio)
             heard = transcribe(audio)
             if bangla:
@@ -4035,7 +4146,7 @@ def audio_worker():
             if is_hallucination(heard):
                 continue
 
-            if overlapped and pc_busy():
+            if (overlapped or busy_end) and pc_busy() and (not guide["on"] or user_asks(heard)):
                 # You spoke over ARGUS: stop the current answer and take the new question.
                 interrupt_tts()
                 clear_pending_prompts()
@@ -4068,7 +4179,7 @@ def audio_worker():
                     continue
                 hold_guide(3.0)  # the answer first; guidance goes on after it
             mode = ws_manager.pc_mode if ws_manager.pc_mode != "slt" else "live"
-            prompt_queue.put(PromptRequest(heard, "pc", None, mode, ocr=False,
+            ask_model(PromptRequest(heard, "pc", None, mode, ocr=False,
                                            t0=speech_end, stt_ms=stt_ms))
         except Exception as e:
             print(f"[AUDIO WORKER ERROR] {type(e).__name__}: {e}")
@@ -4112,7 +4223,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-04 street build"
+ARGUS_BUILD = "2026-12-08 mic build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
@@ -4573,7 +4684,7 @@ async def handle_message(client, data):
         if origin == "pc":  # show typed questions on every open dashboard
             ws_manager.broadcast_sync({"event": "speech_recognized", "text": text, "typed": True},
                                       dashboards_only=True)
-        prompt_queue.put(PromptRequest(text, origin, ws if origin == "phone" else None, mode, ocr, image,
+        ask_model(PromptRequest(text, origin, ws if origin == "phone" else None, mode, ocr, image,
                                        stream_audio=origin == "pc" or client.audio_queue, heard=heard))
 
     # "trigger_lecture_evaluation" from older clients is ignored: Lecture mode was replaced by SLT.

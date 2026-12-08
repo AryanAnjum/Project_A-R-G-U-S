@@ -830,6 +830,26 @@ _THINGS_BN = [(re.compile(unicodedata.normalize("NFC", bn)), en) for bn, en in [
 _WHAT_KIND_BN = re.compile(unicodedata.normalize("NFC", r"(কি|কী|কোন|কিসের|কেমন) (গাড়ি|গাড়ী|যানবাহন)"))
 
 
+# "কয়জন মানুষ আমার সামনে?" (a walk test asked it again and again): fixed English, no translation round trip
+_COUNT_PEOPLE_BN = re.compile(unicodedata.normalize("NFC", r"(কয়জন|কয় জন|কতজন|কত জন|কতোজন|কতো জন|কজন)"))
+_COUNT_BN = re.compile(unicodedata.normalize("NFC", r"(কয়টা|কয়টি|কয় টা|কতগুলো|কতগুলি|কতগুলা|কয়খানা)"))
+_PLURAL_EN = {"car": "cars", "truck": "trucks", "bus": "buses", "motorbike": "motorbikes", "bicycle": "bicycles",
+              "rickshaw": "rickshaws", "auto-rickshaw": "auto-rickshaws", "door": "doors", "person": "people"}
+
+
+def bangla_count_question(t):
+    """'কয়জন মানুষ আমার সামনে' -> 'How many people are in front of me?'; 'কয়টা গাড়ি' -> 'How many cars are
+    in front of me?'. Else None."""
+    t = normalize_bn(t)
+    if _COUNT_PEOPLE_BN.search(t):
+        return "How many people are in front of me?"
+    if _COUNT_BN.search(t):
+        thing = next((en for rx, en in _THINGS_BN if rx.search(t)), None)
+        if thing in _PLURAL_EN:
+            return f"How many {_PLURAL_EN[thing]} are in front of me?"
+    return None
+
+
 def bangla_vehicle_question(t):
     """'কি কালারের গাড়ি' -> 'What colour is the car?'; 'কোন গাড়ি' -> 'What vehicle is it?'. Else None."""
     t = normalize_bn(t)
@@ -859,7 +879,7 @@ def bangla_intent(text):
         return "How much money is this?"
     if _READ_BN.search(t):
         return "Read this."
-    return _LOOK_EN.get(t) or bangla_vehicle_question(t) or bangla_place(text)
+    return _LOOK_EN.get(t) or bangla_count_question(t) or bangla_vehicle_question(t) or bangla_place(text)
 
 
 def _find_reverse():

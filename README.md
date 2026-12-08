@@ -297,6 +297,24 @@ guidance look's picture size and a short answer, and an answer whose first word 
 with *"Sorry, I could not answer in time. Please ask me again."*, so guidance never stops for it.
 Colour and vehicle questions in Bangla (*"কি কালারের গাড়ি?"*, *"ট্রাকটা কোন রঙের?"*, *"কোন গাড়ি?"*) have a fixed
 English form, and right after a warning they are about the warned vehicle even when another one is in view.
+Count questions (*"কয়জন মানুষ আমার সামনে?"*, *"সামনে কয়টা গাড়ি?"*) have one too (*"How many people are in front
+of me?"*), so they need no online translation. A question waiting for the vision model stops a guidance
+look that is still running (the look is only a few seconds old and is made again after the answer), so
+the answer starts within about a second instead of after the look and its side checks.
+
+**The PC microphone at normal loudness** (`src/argus_mic.py`). speech_recognition's own listener raises
+its "is this speech?" level whenever it hears a steady sound below it. While guiding, ARGUS talks every few
+seconds through the loudspeakers, and that level climbed until only a shout started a phrase. ARGUS now
+keeps one microphone stream open all the time and decides for itself: the room level is measured only
+while ARGUS is quiet (a low percentile of the last few seconds, so speech does not raise it); while ARGUS's
+voice plays, a phrase must be louder than ARGUS's own voice as the microphone hears it (learned from the
+playback); the moment ARGUS stops, the room level counts again. Half a second before the start is kept (the
+first syllable is often quiet), and a quiet phrase is made louder before Whisper and Google hear it. While
+guiding, a phrase is at most 10 s. The log shows `[AUDIO] Microphone calibrated: room level 80, speech
+starts above 160.` at start and `[AUDIO] Phrase 1.6 s, loudest 300` for each phrase; speech just under the
+start level for a while is logged once a minute with a hint. Earphones are still best: over the loudspeaker,
+a question spoken while ARGUS is talking must be louder than ARGUS. `ARGUS_MIC_LISTENER=sr` goes back to the
+old listener.
 
 On a street (the detector saw a vehicle or a traffic light lately) each guidance look also asks *"Is there a
 zebra crossing in this photo?"* about the lower middle of the picture; two yeses running give *"Careful!
@@ -465,6 +483,9 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_DARK_LEVEL` | `25` | Average picture brightness (0-255) below which ARGUS says it is too dark to see instead of guessing; `0` = off |
 | `ARGUS_FIND_INTERVAL` / `ARGUS_FIND_TIMEOUT` | `2.0` / `60` | Seconds between "where is the..." updates, and how long ARGUS keeps looking |
 | `ARGUS_BARGE_IN` | `all` | While ARGUS talks: `all` = a new question interrupts it, `stop` = only "stop" / "goodbye" do |
+| `ARGUS_MIC_SENSITIVITY` | `2.0` | PC mic: speech starts at the room level times this. Lower (e.g. `1.6`) hears a quieter voice, higher ignores more noise |
+| `ARGUS_MIC_THRESHOLD` | `0` | PC mic: a fixed start level instead of the measured one (the numbers in the `[AUDIO]` log lines); `0` = measured |
+| `ARGUS_MIC_LISTENER` | `argus` | `argus` = the always-open microphone above; `sr` = speech_recognition's own listener (old behaviour) |
 | `ARGUS_ECHO_GUARD` | `0` | Seconds to wait after ARGUS stops before listening. Keep 0 with earphones; try 0.5-0.8 with loudspeakers |
 | `ARGUS_TTS` | `piper` | `piper` (offline) or `edge` (online Microsoft voices) |
 | `ARGUS_WHISPER_MODEL` | `small.en` | faster-whisper model |
