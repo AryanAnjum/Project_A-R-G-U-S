@@ -31,7 +31,8 @@ SETTINGS = {
     "model": "model.onnx",
     "sample_rate": 22050,
     "add_blank": True,
-    # speaking settings, chosen by speech recognition checks on ARGUS's guidance lines (see the thread notes)
+    # speaking settings: Coqui's own. Calmer settings (noise 0.5, 0.8) were not read more clearly by speech
+    # recognition on ARGUS's guidance lines (median error 21.7 % against 20.8 %).
     "noise_scale": 0.667,
     "noise_scale_dp": 1.0,
     "length_scale": 1.0,
