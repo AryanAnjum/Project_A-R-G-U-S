@@ -447,7 +447,7 @@ def synthesize_item(item):
     item.spoken = text
     calm_guide = item.guide and not item.urgent
     try:
-        return argus_tts.synthesize(text, lang, item.rate, offline_ok=not calm_guide)
+        return argus_tts.synthesize(text, lang, item.rate)
     except Exception as exc:
         if lang == item.lang or calm_guide:
             raise  # (a calm guidance line is left out rather than said in another voice or language)
@@ -2897,8 +2897,7 @@ def finish_guide_update(req, raw, rate, frame=None, stairs=None, stairs_counted=
 
 
 # Every sentence walking guidance can say (the fixed list above, the warnings and the stairs): made into sound
-# when ARGUS starts and when guiding starts, and kept on disk (argus_tts), so each plays at once, in the same
-# voice, even when the online voice is slow or down.
+# when ARGUS starts and when guiding starts, and kept in memory (argus_tts), so each plays at once.
 GUIDE_NEAR_NAMES = sorted({w for _, w in argus_obstacles.NEAR_WORDS} | set(argus_obstacles.OBSTACLES.values())
                           | {"obstacle"})
 GUIDE_WARM_EN = (["Stop!", "Careful!", "Go left.", "Go right.", "Stand still.", GUIDE_CLEAR, PEOPLE_LINE,
@@ -2921,7 +2920,7 @@ def warm_guide_voice(origin, requester):
     argus_tts.warm(texts, lang, GUIDE_TTS_RATE)
 
 
-# At start too (kept on disk after the first time), so the first walk's warnings play at once.
+# At start too (in the background, on the processor), so the first walk's warnings play at once.
 warm_guide_voice("pc", None)
 
 
@@ -4223,7 +4222,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-08 mic build"
+ARGUS_BUILD = "2026-12-10 one voice build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
