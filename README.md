@@ -193,7 +193,7 @@ taking turns. Now it is Coqui TTS's Bangla male VITS voice (`tts_models/bn/custo
 Hossen, [comprehensive-bangla-tts](https://github.com/mobassir94/comprehensive-bangla-tts), Apache 2.0),
 converted to ONNX with `tools/make_bangla_voice.py`. It lives in `models/voice/bn_male/` (about 115 MB, in
 the ARGUS zip; too big for GitHub) and runs on the processor with onnxruntime (installed with piper-tts):
-no internet and no graphics memory, about a quarter of a second for a short sentence. Digits are read as
+no internet and no graphics memory, about a third of a second for a short sentence. Digits are read as
 Bangla words and Latin capitals letter by letter (*PC* is *পি সি*); other English words are skipped. Every
 sentence gets the same loudness. The black window shows `[TTS] Bangla voice: 280 ms`. If the folder is
 missing, the dashboard says so once and Bangla sentences fall back to English.
