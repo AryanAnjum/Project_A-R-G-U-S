@@ -22,8 +22,8 @@ Developed and measured on an RTX 5060 Ti (16 GB) under Windows.
 | Mode | What it looks at | What it does |
 | --- | --- | --- |
 | **Screen** | This PC's screen (DXCam, MSS fallback). On a phone: that phone's own screen, never its camera | Casual copilot for whatever is on screen |
-| **Live** | The chosen camera: PC webcam, head-mount camera or phone camera | Conversational companion |
-| **Assistive** | Camera | Acts as the eyes of a blind user: walking guidance with directions and distances, fast obstacle warnings, "where is the door?" finding at home, a hands-free **Guide** mode, medicine label reader (name, strength, dose, expiry), hazard beep, Bangladeshi Taka reader |
+| **Live** | The chosen camera: PC webcam, head-mount camera or phone camera | Conversational companion. Also does the assistive jobs: reads text, money (Taka) and medicine labels, counts people and fingers, says how far something is |
+| **Assistive** (the **Guide** button) | Camera | Acts as the eyes of a blind user: walking guidance with directions and distances, fast obstacle warnings, "where is the door?" finding at home, a hands-free **Guide** mode, medicine label reader (name, strength, dose, expiry), hazard beep, Bangladeshi Taka reader |
 | **Sign** | Camera | Translates continuous sign language into text and speech. German Sign Language (DGS) and Bangla Sign Language (BdSL) |
 
 **Questions about what you see (Screen, Live and Assistive).** Every question is answered from a picture taken
@@ -31,7 +31,9 @@ when you ask it (the screen as it is now, at up to 1280 px), and the model looks
 earlier answer. Ask what it is (*"what am I watching?"*), how many (*"how many cats?"*), or ask it to explain
 (*"what is Ramayana?"*, *"what breed is this cat?"*, *"analyse this chart"*): after saying what is visible it
 explains from what the fine-tuned model knows. *"How many fingers?"* is counted from the hand's joints
-(MediaPipe hand landmarks, both hands), not guessed. The app's Info shows which model answers.
+(MediaPipe hand landmarks, both hands), not guessed. Questions about the world rather than the picture
+(*"what is the meaning of the word doomsday?"*) are answered from the model's knowledge. Asking the same
+question again while ARGUS is still answering it doesn't start it over. The app's Info shows which model answers.
 
 **OCR on demand.** Everyday questions use a 1024 px image so they answer quickly. When you
 turn on the **OCR** button, or ask something like *"read this"*, *"what does it say"*,
@@ -509,6 +511,7 @@ uses ARGUS's Bangla voice (`models/voice/bn_male`).
 | `ARGUS_ADAPTER_PATH` | `argus_phased_adapters/part_5_adapter` | LoRA fine-tune folder |
 | `ARGUS_MAX_IMAGE_PX` | `1024` | Longest image side for normal questions |
 | `ARGUS_OCR_MAX_PX` | `1920` | Longest image side for OCR questions |
+| `ARGUS_CURRENCY_PX` / `ARGUS_CURRENCY_MAX_NEW_TOKENS` | `1024` / `40` | Picture size and answer length for "how much money is this?" (a note held up fills the picture; the 1920 px reading picture was too slow) |
 | `ARGUS_SCREEN_IMAGE_PX` | `1280` | Longest image side for Screen mode questions (small text on a monitor) |
 | `ARGUS_HAND_MODEL` | `models/hand_landmarker.task` | MediaPipe hand model for finger counting (downloaded on first use) |
 | `ARGUS_PAUSE_THRESHOLD` | `1.0` | Seconds of silence that end a spoken question. Lower answers sooner but can cut you off mid-sentence |

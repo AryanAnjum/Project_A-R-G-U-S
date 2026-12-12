@@ -30,6 +30,7 @@ import os
 import queue
 import re
 import string
+import sys
 import tempfile
 import threading
 import time
@@ -55,6 +56,21 @@ from PIL import Image
 from qwen_vl_utils import process_vision_info
 from transformers import (AutoProcessor, Qwen2VLForConditionalGeneration, StoppingCriteria,
                           StoppingCriteriaList, TextIteratorStreamer)
+
+
+def _console_never_fails():
+    """A console or a pipe that can't show Bangla letters must never stop ARGUS. A test video's Bangla answers
+    were written on screen but never spoken: printing the Bangla sentence raised UnicodeEncodeError, which
+    stopped its voice (and the Bangla recognizer's result the same way), while English worked."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
+
+
+_console_never_fails()
 
 import argus_cameras
 import argus_connect
@@ -102,6 +118,10 @@ MERGE_ADAPTER = os.getenv("ARGUS_MERGE_ADAPTER", "1") == "1"
 # text stays readable; everyday questions use a smaller image to answer faster.
 MAX_IMAGE_PX = int(os.getenv("ARGUS_MAX_IMAGE_PX", "1024"))
 OCR_MAX_PX = int(os.getenv("ARGUS_OCR_MAX_PX", "1920"))
+# "How much money is this?": a banknote held up fills the picture, and 1024 px read "200 Taka" right in a test,
+# while the 1920 px reading picture got no first word within 12 s on the same PC ("could not answer in time").
+CURRENCY_PX = int(os.getenv("ARGUS_CURRENCY_PX", "1024"))
+CURRENCY_MAX_NEW_TOKENS = int(os.getenv("ARGUS_CURRENCY_MAX_NEW_TOKENS", "40"))
 # Screen questions see a little more of the screen than camera questions: titles, captions and small
 # thumbnails are part of the answer.
 SCREEN_IMAGE_PX = int(os.getenv("ARGUS_SCREEN_IMAGE_PX", "1280"))
@@ -919,10 +939,27 @@ def interrupt_tts():
 question_waiting = threading.Event()
 
 
+def _question_key(text):
+    text = text or ""
+    return argus_language.normalize_bn(text) if argus_language.has_bengali(text) else normalize_command_text(text)
+
+
+_last_question = {}  # origin -> (question key, time asked)
+SAME_QUESTION_S = 25.0
+
+
+def same_question_again(origin, text):
+    """The question ARGUS is still answering, asked again: a test asked "How much money is this?" five times
+    while the first was still being worked out, and each one started the answer over (none ever came)."""
+    key, at = _last_question.get(origin, ("", 0.0))
+    return bool(key) and _question_key(text) == key and time.time() - at < SAME_QUESTION_S
+
+
 def ask_model(req):
     """Queue a question (not guidance) for the model."""
     if not req.guide:
         question_waiting.set()
+        _last_question[req.origin] = (_question_key(req.text), time.time())
     prompt_queue.put(req)
 
 
@@ -951,8 +988,11 @@ def pc_synth_worker():
                 continue
             if item.epoch == tts_epoch:
                 pc_play_queue.put((item, audio, mime))
+            else:
+                print(f"[TTS] Not said (interrupted while its voice was made): {item.text[:60]!r}")
         except Exception as exc:
             print(f"[TTS ERROR] {type(exc).__name__}: {exc}")
+            log_event("VOICE", f"A sentence could not be spoken ({type(exc).__name__}). See the console.")
             if item.req_id:
                 latency.done(item.req_id, "audio")
             _pc_speech_done()
@@ -1631,6 +1671,8 @@ NO_DIALOGUE = ("Only answer the user's actual request. Never write a 'User:' or 
 
 SPOKEN_STYLE = ("Talk naturally, as if speaking out loud. Never use markdown, lists, bullet points, or "
                 "robotic phrases like 'Certainly', 'As an AI' or 'I can see'.")
+# A Taka note held up in Live was once called "a 200 Turkish Lira bank note".
+MONEY_HINT = "A banknote is most likely Bangladeshi Taka unless it clearly says another currency. "
 LENGTH_RULE = ("Give a complete, helpful answer in two to four sentences. If the user asks you to explain, "
                "describe in detail or tell them more, give a fuller answer of up to eight sentences. "
                "Always finish your last sentence.")
@@ -1667,10 +1709,13 @@ CROSSING_RULE = ("If they are at or on a road: look both ways, to the left and t
                  "traffic light and its colour if visible. When unsure, always say wait, never cross. ")
 
 SYSTEM_PROMPTS = {
-    "screen": ("You are A.R.G.U.S., a friendly copilot looking at the user's screen, talking casually like a "
-               "friend on a call. " + LENGTH_RULE + " " + SPOKEN_STYLE + " " + NO_DIALOGUE),
-    "live": ("You are A.R.G.U.S., a friendly companion looking through the user's camera, talking casually "
-             "like on a video call. " + LENGTH_RULE + " " + SPOKEN_STYLE + " " + NO_DIALOGUE),
+    "screen": ("You are A.R.G.U.S., a friendly, knowledgeable copilot looking at the user's screen, talking "
+               "casually like a friend on a call. Talk about what they have open (the video, picture, article, "
+               "chart, game or document), not about the browser, windows, icons or taskbar around it. Use the "
+               "title, captions and any text on screen to know what it is, and explain it with what you know. "
+               + LENGTH_RULE + " " + SPOKEN_STYLE + " " + NO_DIALOGUE),
+    "live": ("You are A.R.G.U.S., a friendly, knowledgeable companion looking through the user's camera, talking "
+             "casually like on a video call. " + MONEY_HINT + LENGTH_RULE + " " + SPOKEN_STYLE + " " + NO_DIALOGUE),
     # Assistive mode, chosen per question by assist_task().
     "nav": ("You are A.R.G.U.S., a sighted guide for a blind person who is walking, looking through the camera "
             "they hold or wear at chest height. " + BLIND_USER + SCENE_LAYOUT + MOTION_RULE + CROSSING_RULE +
@@ -1691,7 +1736,7 @@ SYSTEM_PROMPTS = {
                  "Never guess a medicine name, strength or dose, and if they ask how much to take and it is not "
                  "printed, tell them to check with a pharmacist or doctor. " + NO_DIALOGUE),
     "general": ("You are A.R.G.U.S., the eyes of a blind user, having a friendly conversation with them. "
-                + BLIND_USER +
+                + BLIND_USER + MONEY_HINT +
                 "Answer exactly what they ask, with the specific details a sighted friend would give: colour, "
                 "type, make or model of a vehicle if you can tell, breed or kind of an animal, how many there "
                 "are, what people are wearing or doing, and where it is. If they ask about something mentioned "
@@ -1730,6 +1775,11 @@ SEEN_NOW_RULES = {
     "live": ("The image attached to this message is what the camera sees right now. It may show something "
              "different from earlier answers, so look at it again."),
 }
+# Questions that are about the world, not about the picture: "What is the meaning of the word doomsday?" was
+# answered "In the image I am holding my phone...". They are answered from what the model knows.
+KNOWLEDGE_ONLY_RULE = ("This question may not be about the picture. Answer it from your own general knowledge; "
+                       "talk about the picture only if the question is about it. If you are not sure of a fact, "
+                       "say so.")
 KNOWLEDGE_RULE = ("Say only what is actually visible in this image about what is there. When the user asks what "
                   "something is, who someone is, where it comes from, or asks you to explain, tell them about or "
                   "analyse something, also use your own general knowledge: first say what you see, then explain. "
@@ -1741,6 +1791,14 @@ KNOWLEDGE_RULE = ("Say only what is actually visible in this image about what is
 # Screen and Live mode). Each question now ends with how to answer it, the way the long answers in its training
 # data were asked for, and an answer that should explain may not stop after a word or two.
 COUNT_Q = re.compile(r"\bhow many\b|\bcount (?:the|how)\b|\bnumber of\b")
+DEICTIC = re.compile(r"\b(?:this|that|these|those|it|its|here|my|me|i|you|your|he|she|him|her|they|them|"
+                     r"screen|picture|image|photo|video|camera|page|front)\b")
+KNOWLEDGE_Q = re.compile(
+    r"\bmeaning of\b|\bwhat does (?:the word )?[a-z]+ mean\b|\bdefine\b|\bdefinition of\b|"
+    r"\b(?:what|who) (?:is|are|was|were) (?:a |an |the )?(?!happening|going|written|there|wrong|doing|speaking|"
+    r"talking|playing|colou?r|name|time|weather|this|that|these|those|it\b|on\b|in\b)[a-z]{3,}|"
+    r"\btell me (?:more )?about (?!this|that|it\b|these|those|the (?:video|picture|image|screen))[a-z]{3,}|"
+    r"\bhistory of\b|\bwhen (?:was|did|is)\b|\bwhy (?:is|are|do|does|did)\b|\bhow (?:does|do) [a-z]+ work\b")
 EXPLAIN_Q = re.compile(
     r"\b(?:explain|explanation|analy[sz]e|analysis|tell me (?:more )?about|tell me more|more about|in detail|"
     r"details?|summari[sz]e|summary|history|story|meaning|why|who (?:is|are|was|were)|how (?:does|do|did|is) |"
@@ -1768,9 +1826,20 @@ ANSWER_STYLE = {
                 "it with your own general knowledge: what it is, its background, where it comes from or why it "
                 "matters."),
     "other": "Answer in one to three complete sentences.",
+    "knowledge": ("Answer the question itself in three to five complete sentences, from your own general "
+                  "knowledge."),
 }
+# Screen mode: the answer is about what the user has open (the video, page, picture or game), never about the
+# browser around it, and says what the model knows about it.
+SCREEN_ANSWER_STYLE = {
+    "describe": ("Answer in three to five complete sentences: say what it is (use its title or any text on the "
+                 "screen), what is happening in it, and what you know about it."),
+    "other": ("Answer in two to four complete sentences about what is on the screen, using its title or text "
+              "and what you know about it."),
+}
+SCREEN_MIN_TOKENS = 24
 # Tokens the answer may not stop before (about 0.75 words each): a one-word "Video" can't be the whole answer.
-ANSWER_MIN_TOKENS = {"count": 0, "yesno": 0, "describe": 18, "explain": 40, "other": 8}
+ANSWER_MIN_TOKENS = {"count": 0, "yesno": 0, "describe": 18, "explain": 40, "other": 8, "knowledge": 30}
 # The prompts that get the answer style above (the blind-user walking, crossing and medicine prompts keep
 # their own fixed spoken layout, and money is one sentence).
 STYLED_PROMPTS = {"screen", "live", "general"}
@@ -1780,6 +1849,8 @@ def answer_kind(text):
     clean = normalize_command_text(text or "")
     if COUNT_Q.search(clean):
         return "count"
+    if KNOWLEDGE_Q.search(clean) and (not DEICTIC.search(clean) or re.search(r"\bmeaning of\b|\bmean\b|\bdefin", clean)):
+        return "knowledge"
     if EXPLAIN_Q.search(clean):
         return "explain"
     if DESCRIBE_Q.search(clean):
@@ -1819,6 +1890,20 @@ def wants_context(text):
     return bool(REFERS_BACK.search(clean)) and not DESCRIBE_Q.search(clean)
 
 
+# The model talking about the question instead of answering it: "The user asked for information about the movie
+# shown on their phone." (a test video, twice).
+META_SENTENCE = re.compile(r"^\s*(?:the |this )?(?:user|question)(?:'s)?\s+(?:asked|asks|is asking|wants|wanted|"
+                           r"would like|requested|request|is requesting|is looking for|needs)\b", re.IGNORECASE)
+# "Can you read?" / "can you read this" means "read it out".
+BARE_READ = re.compile(r"^(?:(?:hey )?argus )?(?:(?:can|could|will|would) you (?:please )?)?read(?: it| this| that|"
+                       r" the text| what is written| whats written| whats written here| what is written here)?"
+                       r"(?: for me| here| please| out| aloud| out loud)*$")
+# Medicine questions in Live (stricter than Assistive's list: "tablet" or "cream" there may be an iPad or food).
+LIVE_MEDICINE = re.compile(r"\b(?:medicine|medicines|medication|meds|pills?|capsules?|syrup|dose|dosage|"
+                           r"prescription|expiry|expiration|expired|paracetamol|napa|antibiotic|insulin|ointment|"
+                           r"inhaler)\b")
+
+
 # The fine-tune sometimes loops on a list ("Blue, white, red, black, yellow, ... blue, white" for the colours of a
 # painting) or repeats one sentence. The answer is stopped once that starts and tidied before it is spoken.
 _LOOP_SKIP = {"the", "a", "an", "and", "of", "is", "are", "in", "on", "to", "with", "it", "you", "your", "this",
@@ -1845,6 +1930,8 @@ def tidy_answer(text):
         if not key or key in seen:
             continue
         seen.add(key)
+        if META_SENTENCE.match(sentence) and len(sentences) > 1:
+            continue  # "The user asked for information about the movie." is not part of the answer
         parts = [p.strip() for p in sentence.rstrip(".!?").split(",")]
         if len(parts) >= 6:
             items = []
@@ -2259,6 +2346,8 @@ def _process_prompt(req: PromptRequest):
 
     assistive = req.mode == "assistive"
     task_kind = "guide" if req.guide else (assist_task(req.text) if assistive else None)
+    if req.mode == "live" and not req.guide and LIVE_MEDICINE.search(normalize_command_text(req.text)):
+        task_kind = "medicine"  # Live does the assistive jobs too: a medicine label is read exactly
     # Where the user is (argus_scene): indoors there is no road, car or crossing talk.
     place_kind, place_room = None, None
     if assistive and source in CAMERA_SOURCES and task_kind in ("nav", "crossing", "general"):
@@ -2281,6 +2370,8 @@ def _process_prompt(req: PromptRequest):
            else "asked to read" if asked_to_read else "")
     if currency:
         prompt_key = "currency"
+    elif medicine and not assistive:
+        prompt_key = "medicine"
     elif assistive:
         # Reading a label in Assistive mode keeps the blind-user rules; "read this" alone uses the OCR prompt.
         prompt_key = task_kind if (task_kind in ("guide", "medicine") or not ocr) else "ocr"
@@ -2289,7 +2380,7 @@ def _process_prompt(req: PromptRequest):
     # a question while guiding: the guidance look's picture size (a walk test's 1024 px question on an 8 GB
     # card next to the depth model and the detector filled the card and no word came for half a minute)
     asked_guiding = not req.guide and guide["on"]
-    max_px = OCR_MAX_PX if ocr else GUIDE_LOOK_PX if (req.guide or asked_guiding) else \
+    max_px = CURRENCY_PX if currency else OCR_MAX_PX if ocr else GUIDE_LOOK_PX if (req.guide or asked_guiding) else \
         SCREEN_IMAGE_PX if source in ("screen", "phone_screen") else MAX_IMAGE_PX
     system_prompt = SYSTEM_PROMPTS[prompt_key].replace("{today}", time.strftime("%d %B %Y"))
     road_filter = False
@@ -2352,6 +2443,8 @@ def _process_prompt(req: PromptRequest):
         prev_image.thumbnail((max_px, max_px), Image.LANCZOS)
         images = [prev_image, pil_image]
     task = req.text or ("Read the text in front of me." if ocr else "What is in front of me?")
+    if ocr and not currency and not medicine and BARE_READ.match(normalize_command_text(task)):
+        task = "Read out the text in this picture, exactly as printed."  # "Can you read?" got "Yes, I can see the words."
     if warned_note:
         task = f"{task} ({warned_note})"
     if not req.guide:
@@ -2364,19 +2457,25 @@ def _process_prompt(req: PromptRequest):
     styled = not req.guide and not ocr and prompt_key in STYLED_PROMPTS and len(images) == 1
     kind = answer_kind(task) if styled else None
     start = answer_start(task, kind) if styled else ""
+    on_screen = source in ("screen", "phone_screen")
     if req.guide:
         prompt_text = f"{system_prompt}\n"
     elif styled:
-        seen_now = SEEN_NOW_RULES["screen" if source in ("screen", "phone_screen") else "live"]
+        seen_now = SEEN_NOW_RULES["screen" if on_screen else "live"]
+        rule = KNOWLEDGE_ONLY_RULE if kind == "knowledge" else KNOWLEDGE_RULE
+        style = (SCREEN_ANSWER_STYLE.get(kind) if on_screen else None) or ANSWER_STYLE[kind]
         context = recent_context(req.origin) if wants_context(task) else ""
-        prompt_text = (f"{system_prompt}\n\n{seen_now} {KNOWLEDGE_RULE}\n{context}"
-                       f"The user asks: {task}\n{ANSWER_STYLE[kind]} Answer only this question.")
+        # (asked as "The user asks: ...", the model began two answers with "The user asked for information")
+        prompt_text = (f"{system_prompt}\n\n{seen_now} {rule}\n{context}"
+                       f"Question: {task}\n{style} Answer only this question, speaking to the user as you.")
     else:
         grounding = GROUNDING_RULES if len(images) == 1 else GROUNDING_RULES_TWO
         prompt_text = (f"{system_prompt}\n\n{grounding}\n" +
                        (recent_context(req.origin) if prompt_key in CONTEXT_PROMPTS else "") +
                        f"Current user request: {task}\nRespond only to this request.")
     min_tokens = ANSWER_MIN_TOKENS.get(kind, 0) if styled else 0
+    if styled and on_screen and kind in ("describe", "other"):
+        min_tokens = max(min_tokens, SCREEN_MIN_TOKENS)
     if asked_guiding:
         min_tokens = min(min_tokens, 12)  # a short answer while walking
     messages = [{"role": "user", "content": [
@@ -2407,6 +2506,7 @@ def _process_prompt(req: PromptRequest):
                           **({"no_repeat_ngram_size": 3} if req.guide else {}),
                           **({"min_new_tokens": min_tokens} if min_tokens else {}),
                           max_new_tokens=(GUIDE_MAX_NEW_TOKENS if req.guide else
+                                          CURRENCY_MAX_NEW_TOKENS if currency else
                                           OCR_MAX_NEW_TOKENS if ocr else
                                           GUIDING_ANSWER_MAX_NEW_TOKENS if asked_guiding else MAX_NEW_TOKENS),
                           stopping_criteria=StoppingCriteriaList([CancelCriteria(), DoneCriteria(guide_done),
@@ -2475,6 +2575,10 @@ def _process_prompt(req: PromptRequest):
                 key = normalize_command_text(sentence) if sentence else ""
                 if key in said_keys:
                     continue  # said already in this answer
+                if not req.guide and META_SENTENCE.match(sentence or ""):
+                    print(f"[VLM] Not said (about the question, not an answer): {sentence}")
+                    said_keys.add(key)
+                    continue
                 if loop_done.is_set() and not req.guide:
                     sentence = tidy_answer(sentence)  # a list cut to its first different items
                 if sentence and not cancel_generation.is_set():
@@ -4547,6 +4651,10 @@ def audio_worker():
             if is_hallucination(heard):
                 continue
 
+            if pc_busy() and same_question_again("pc", heard):
+                print(f"[VOICE] Same question again while it is still being answered: carrying on. ({heard!r})")
+                log_event("SYSTEM", "Still working on that question.")
+                continue
             if (overlapped or busy_end) and pc_busy() and (not guide["on"] or user_asks(heard)):
                 # You spoke over ARGUS: stop the current answer and take the new question.
                 interrupt_tts()
@@ -4654,7 +4762,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-12 showcase build"
+ARGUS_BUILD = "2026-12-13 showcase build 2"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
