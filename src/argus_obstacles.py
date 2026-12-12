@@ -20,9 +20,10 @@ direction and a rough distance from the box, which is more exact than the langua
 How close is close: the camera is held or worn at chest height, pointing ahead. Something whose box
 reaches the bottom of the picture stands within about two to three steps; when it also fills more
 than half of the picture it is about one step away. Only the middle of the picture (the walking
-corridor) counts as "in the path". People are warned about only when very close: one person about one step
-ahead ("Stop! Person ahead. Go left."), or two or more people close in the path, a crowd ("Careful! People
-ahead. Go right."). Further away they see the user coming and make way.
+corridor) counts as "in the path". People are counted and followed from picture to picture (PeopleWatch):
+walking away from the walker they get no warning, walking toward the walker they are told about from about
+four metres ("Careful! Two people coming toward you. Go left."), standing in the way about one step ahead
+"Stop! One person standing right in front of you.", and once the way is free "Way clear now. You can walk."
 
 A depth model (argus_depth) runs on the same pictures. It sees what the detector has no class for: a pole,
 a pillar, a wall, a glass door, the counter of a stall. With it, "close in the path" comes from depth (how
@@ -40,6 +41,7 @@ Settings (environment variables):
     ARGUS_OBSTACLE_MODEL   detector weights, default yolo11s.pt (downloaded once into models/)
     ARGUS_OBSTACLE_CONF    minimum confidence, default 0.45
 """
+import math
 import os
 import re
 import threading
@@ -171,6 +173,156 @@ def people_ahead(dets):
     return None
 
 
+# People, counted and followed from picture to picture. A walk test heard "থামুন! সামনে একজন মানুষ।" again and
+# again while two or three people walked down the stairs ahead of the walker: the warning named one person and
+# said "Stop!" for people who were walking away. Each person's box is followed over the last second and a half:
+#   - getting further away: walking away ("Two people ahead, walking away."), no "Stop!" for them;
+#   - getting closer faster than walking up to someone standing would: coming toward the walker;
+#   - close and still getting closer (the walker walks up to them): standing right in front.
+# The same distance all the time is someone walking the same way at the walker's pace, or both standing:
+# then only how many ("Three people ahead."). The distance comes from the box (a person is about 1.65 m tall).
+PEOPLE_MIN_H = 0.15      # a person this tall in the picture counts (smaller ones are far away)
+TRACK_GAP_S = 0.8        # a person not seen this long is gone
+MOTION_MIN_S = 0.6       # this much history before telling how someone moves
+AWAY_SPEED_M = -0.35     # getting further away faster than this (metres a second): walking away
+TOWARD_SPEED_M = 1.9     # getting closer faster than this (metres a second): coming toward the walker
+                         # (walking up to someone who stands still is about 1.2 m/s)
+STANDING_M = 1.8         # this close and not walking away: standing right in front
+TOWARD_WARN_M = 4.0      # people coming toward the walker are told about from this far (not only when close)
+PERSON_TALL_M = 1.65
+SHOULDERS_M = 0.5
+COUNT_WORDS = {1: "One person", 2: "Two people", 3: "Three people", 4: "Four people"}
+
+
+def count_words(n):
+    """1 -> 'One person', 3 -> 'Three people', 7 -> 'Many people'."""
+    return COUNT_WORDS.get(n, "Many people")
+
+
+def person_distance(d, aspect=16 / 9):
+    """About how far a person's box is, in metres, from a person's usual height (or shoulder width when the
+    box is cut by the bottom of the picture), for a camera seeing about 67 degrees across its long side."""
+    long_over_h = max(aspect, 1.0)          # long side / picture height
+    long_over_w = max(1.0, 1.0 / aspect)    # long side / picture width
+    if d.y2 < 0.97 and d.y1 > 0.03:
+        return max(0.3, FOCAL_PER_LONG_SIDE * PERSON_TALL_M * long_over_h / max(d.y2 - d.y1, 1e-3))
+    return max(0.3, FOCAL_PER_LONG_SIDE * SHOULDERS_M * long_over_w / max(d.x2 - d.x1, 1e-3))
+
+
+def _iou(a, b):
+    ix = max(0.0, min(a.x2, b.x2) - max(a.x1, b.x1))
+    iy = max(0.0, min(a.y2, b.y2) - max(a.y1, b.y1))
+    inter = ix * iy
+    union = a.area + b.area - inter
+    return inter / union if union > 0 else 0.0
+
+
+class PeopleWatch:
+    """How many people are ahead and what they are doing, from the detector's boxes picture by picture."""
+
+    def __init__(self):
+        self.tracks = []
+        self.aspect = 16 / 9
+
+    def reset(self):
+        self.tracks = []
+
+    def update(self, dets, now=None, aspect=None):
+        now = time.time() if now is None else now
+        if aspect:
+            self.aspect = aspect
+        people = [d for d in dets if d.name == "person" and d.conf >= WARN_CONF and d.y2 - d.y1 >= PEOPLE_MIN_H
+                  and 0.03 <= d.cx <= 0.97]
+        self.tracks = [t for t in self.tracks if now - t["seen"] <= TRACK_GAP_S]
+        pairs = sorted(((_iou(t["box"], d), i, j) for i, t in enumerate(self.tracks) for j, d in enumerate(people)),
+                       reverse=True)
+        used_t, used_d = set(), set()
+        for score, i, j in pairs:
+            if i in used_t or j in used_d:
+                continue
+            t, d = self.tracks[i], people[j]
+            if score < 0.2 and abs(t["box"].cx - d.cx) > 0.12:
+                continue
+            used_t.add(i)
+            used_d.add(j)
+            t["box"], t["seen"] = d, now
+            t["hist"].append((now, d))
+        for j, d in enumerate(people):
+            if j not in used_d:
+                self.tracks.append({"box": d, "seen": now, "hist": deque([(now, d)], maxlen=12)})
+        for t in self.tracks:
+            while len(t["hist"]) > 2 and now - t["hist"][0][0] > 1.5:
+                t["hist"].popleft()
+
+    def closing(self, t):
+        """How fast one followed person gets closer, in metres a second (< 0: further away), from their
+        distance (the box: a person's height, or shoulders when cut off), or None without enough history."""
+        hist = list(t["hist"])
+        if len(hist) < 3 or hist[-1][0] - hist[0][0] < MOTION_MIN_S:
+            return None
+        first, last = hist[:2], hist[-2:]
+        d0 = sum(person_distance(d, self.aspect) for _, d in first) / 2
+        d1 = sum(person_distance(d, self.aspect) for _, d in last) / 2
+        dt = (last[-1][0] + last[0][0]) / 2 - (first[-1][0] + first[0][0]) / 2
+        if dt <= 0:
+            return None
+        return (d0 - d1) / dt
+
+    def motion(self, t):
+        """"away", "toward", "still" or None (can't tell, or the same distance) for one followed person."""
+        closing = self.closing(t)
+        if closing is None:
+            return None
+        d1 = person_distance(t["box"], self.aspect)
+        if closing <= AWAY_SPEED_M:
+            return "away"
+        if closing >= TOWARD_SPEED_M:
+            return "toward"
+        if d1 <= STANDING_M and closing > 0.3 and in_path(t["box"]):
+            return "still"
+        return None
+
+    def summary(self, now=None, fresh_s=0.45):
+        """{"count", "motion" (of most of them, or None), "nearest_m", "boxes"} for the people in view now."""
+        now = time.time() if now is None else now
+        live = [t for t in self.tracks if now - t["seen"] <= fresh_s]
+        if not live:
+            return {"count": 0, "motion": None, "nearest_m": 99.0, "closing": None, "boxes": []}
+        motions = [self.motion(t) for t in live]
+        known = [m for m in motions if m]
+        motion = None
+        if known and len(known) * 2 >= len(live):
+            top = max(set(known), key=known.count)
+            if known.count(top) * 3 >= len(known) * 2:
+                motion = top
+        if any(m == "toward" for m in motions):
+            motion = "toward"  # one person coming at the walker matters more than the others walking away
+        nearest = min(live, key=lambda t: person_distance(t["box"], self.aspect))
+        return {"count": len(live), "motion": motion, "nearest_m": person_distance(nearest["box"], self.aspect),
+                "closing": self.closing(nearest), "boxes": [t["box"] for t in live]}
+
+
+def people_line(summary):
+    """'Two people ahead, walking away.' / 'One person coming toward you.' / 'Three people ahead.' or None."""
+    n = summary.get("count", 0) if summary else 0
+    if n <= 0:
+        return None
+    who = count_words(n)
+    motion = summary.get("motion")
+    if motion == "away":
+        return f"{who} ahead, walking away."
+    if motion == "toward":
+        return f"{who} coming toward you."
+    if motion == "still":
+        return f"{who} standing right in front of you."
+    return f"{who} ahead."
+
+
+WAY_CLEAR = "Way clear now. You can walk."
+CLEAR_AFTER_S = 12.0     # "Way clear now." only this soon after a warning about something in the way
+CLEAR_HOLD_S = 0.6       # the way must look clear this long first
+
+
 GO_LEFT, GO_RIGHT, STAND_STILL = "Go left.", "Go right.", "Stand still."
 
 
@@ -265,7 +417,11 @@ class Assessor:
         self.finding = False                 # looking for something: the user turns on the spot
         self.hint = ("", 0.0)                # the vision-language model's word for what is ahead, and when
         self.stairs_until = 0.0              # on or by stairs until then: walls and railings are expected
+        self.people = PeopleWatch()          # how many people are in view and what they are doing
+        self.clear_pending = 0.0             # when something in the way was warned about ("Way clear now." after)
+        self.clear_since = 0.0               # since when the way ahead has looked clear
         self._undo = None
+        self._undo_clear = None
 
     def reset(self):
         self.recent.clear()
@@ -277,6 +433,8 @@ class Assessor:
         self.person = None
         self.hint = ("", 0.0)
         self.stairs_until = 0.0
+        self.people.reset()
+        self.clear_pending = self.clear_since = 0.0
 
     def _repeat(self, name, level, now, backoff=True):
         """True when this warning was said too recently. While the same thing stays close, the warnings
@@ -292,6 +450,9 @@ class Assessor:
     def undo(self):
         """The last warning could not be spoken (ARGUS was still saying something): forget it was said,
         so it is said as soon as there is room."""
+        if self._undo_clear is not None:
+            self.clear_pending, self._undo_clear = self._undo_clear, None
+            return
         if not self._undo:
             return
         name, last, side, person = self._undo
@@ -368,17 +529,63 @@ class Assessor:
                 return word
         return "pole" if view.narrow else "obstacle"
 
-    def assess(self, dets, now=None, view=None, depth=None):
+    def _way_clear(self, view, now):
+        """"Way clear now. You can walk." once the thing that was warned about is out of the way (the walker
+        stepped around it, or the person stepped aside): a blind tester wants to hear that they can walk on."""
+        if not self.clear_pending or now - self.clear_pending > CLEAR_AFTER_S:
+            self.clear_pending = self.clear_since = 0.0
+            return None
+        if self.person is not None or view is None or not (view.ok and view.clear):
+            self.clear_since = 0.0
+            return None
+        if not self.clear_since:
+            self.clear_since = now
+            return None
+        if now - self.clear_since < CLEAR_HOLD_S:
+            return None
+        self._undo_clear = self.clear_pending
+        self.clear_pending = self.clear_since = 0.0
+        return WAY_CLEAR, "clear"
+
+    def _people_coming(self, view, everyone, now):
+        """People walking toward the walker in front: told about at once, from up to about four metres, with
+        the side to keep to ("Careful! Two people coming toward you. Go left.")."""
+        crowd = self.people.summary(now)
+        if crowd["motion"] != "toward" or crowd["nearest_m"] > TOWARD_WARN_M or self.finding:
+            return None
+        if self.person is not None and self.person.get("toward") and now - self.person["at"] <= PERSON_AGAIN_S:
+            self.person["last"] = now
+            return None
+        ahead = [b for b in crowd["boxes"] if 0.2 <= b.cx <= 0.8]
+        if not ahead:
+            return None
+        name = "people" if crowd["count"] >= 2 else "person"
+        if view is not None and view.ok:
+            side = argus_depth.free_side(view, self.side.get(name))
+            how = GO_LEFT if side == "left" else GO_RIGHT if side == "right" else STAND_STILL
+        else:
+            group = Det(name, min(b.x1 for b in ahead), min(b.y1 for b in ahead), max(b.x2 for b in ahead),
+                        max(b.y2 for b in ahead), 1.0)
+            how = way_around(group, [d for d in everyone if d.name != "person"], self.side.get(name))
+        self.seen_at[name] = now
+        return self._person(name, how, now)
+
+    def assess(self, dets, now=None, view=None, depth=None, aspect=None):
         """Returns (text, kind) for a warning to speak now, or None. kind is "vehicle", "stop" (close in the
         path), "obstacle" (two or three steps away, detector only) or "follow" (which way to go around a
         person who is still there; it belongs to the warning before it)."""
         now = time.time() if now is None else now
         self._undo = None
+        self._undo_clear = None
+        self.people.update(dets, now, aspect)
         everyone = [d for d in dets if (d.name in OBSTACLES or d.name == "person") and sure(d)]
         things = [d for d in dets if d.name in OBSTACLES and sure(d)]
         said = self._coming(things, now)
         if said:
             return said, "vehicle"
+        said = self._people_coming(view, everyone, now)
+        if said:
+            return said
 
         if view is not None:  # the depth model decides what is close in the path
             near = bool(view.ok and view.near)
@@ -402,13 +609,15 @@ class Assessor:
             if name is None:
                 if self.person and now - self.person["last"] > 1.0:
                     self.person = None  # the person stepped aside
-                return None
+                return self._way_clear(view, now)
+            self.clear_since = 0.0
             side = argus_depth.free_side(view, self.side.get(key))
             how = GO_LEFT if side == "left" else GO_RIGHT if side == "right" else STAND_STILL
             if key != AHEAD:
                 return self._person(name, how, now)
             if self._repeat(AHEAD, 2, now):
                 return None
+            self.clear_pending = now
             stop = view.dist <= STOP_M
             if name in ("door", "glass door"):
                 return warning("Stop!" if stop else "Careful!", name, "Reach for the handle."), \
@@ -449,13 +658,36 @@ class Assessor:
         return warning("Stop!" if level == 2 else "Careful!", name, how), "stop" if level == 2 else "obstacle"
 
     def _person(self, name, how, now):
-        """People step aside by themselves: "Stop! Person ahead." first, then only if they are still there
-        about two seconds later, which way to go ("Go left."), keeping that side."""
+        """People close ahead. Walking away from the walker: nothing to warn about. Coming toward the walker:
+        "Careful! Two people coming toward you. Go left." Otherwise "Stop! Two people ahead." (or "standing
+        right in front of you") first, and only if they are still there about two seconds later, which way
+        to go ("Go left."), keeping that side. Always how many people there are, not "one person"."""
+        crowd = self.people.summary(now)
+        motion = crowd["motion"]
+        if motion == "away":
+            if self.person:
+                self.person["last"] = now
+            return None  # they walk ahead of the walker, the same way: no "Stop!"
+        closing = crowd["closing"]
+        if self.person is None and closing is None and crowd["nearest_m"] > 1.2 and crowd["count"]:
+            return None  # just seen: a moment to tell whether they are walking away
+        if closing is not None and closing < 0.3 and crowd["nearest_m"] > 0.9 and motion != "toward":
+            if self.person:
+                self.person["last"] = now
+            return None  # they keep their distance (walking the same way at the walker's pace)
+        who = count_words(max(crowd["count"], 2 if name == "people" else 1))
         p = self.person
-        if p is None or now - p["at"] > PERSON_AGAIN_S:
+        if p is None or now - p["at"] > PERSON_AGAIN_S or (motion == "toward" and not p.get("toward")):
             self._undo = (name, self.last.get(name), self.side.get(name), p and dict(p))
-            self.person = {"at": now, "last": now, "side_said": False, "name": name}
-            return f"Stop! {name[:1].upper() + name[1:]} ahead.", "stop"
+            self.person = {"at": now, "last": now, "side_said": False, "name": name, "toward": motion == "toward"}
+            self.clear_pending = now
+            if motion == "toward":
+                self.person["side_said"] = True
+                self.side[name] = "left" if "left" in how else "right" if "right" in how else None
+                return f"Careful! {who} coming toward you. {how}", "stop"
+            if motion == "still" or crowd["nearest_m"] <= 1.2:
+                return f"Stop! {who} standing right in front of you.", "stop"
+            return f"Stop! {who} ahead.", "stop"
         p["last"] = now
         if p["side_said"] or now - p["at"] < PERSON_WAIT_S:
             return None
@@ -607,7 +839,13 @@ class ObstacleWatcher:
             return  # ("Go left." belongs to the warning before it)
         words = set(re.findall(r"[a-z]+", text.lower()))
         name, box = "", None
-        for d in sorted(dets, key=lambda d: -d.area):
+        if words & {"person", "people"}:  # "Stop! Two people ahead.": all the people in view
+            people = [d for d in dets if d.name == "person" and sure(d)]
+            if people:
+                name = "person" if len(people) == 1 else "people"
+                box = (min(d.x1 for d in people), min(d.y1 for d in people), max(d.x2 for d in people),
+                       max(d.y2 for d in people))
+        for d in ([] if name else sorted(dets, key=lambda d: -d.area)):
             label = OBSTACLES.get(d.name, d.name)
             if sure(d) and set(label.split()) & words:
                 name, box = label, (d.x1, d.y1, d.x2, d.y2)
@@ -734,6 +972,24 @@ class ObstacleWatcher:
             return None
         return "clear" if view.clear else "blocked"
 
+    def people_summary(self, max_age=1.0):
+        """How many people are in view and what most of them are doing (PeopleWatch.summary), or None when
+        the detector isn't watching or has no recent picture."""
+        if self.model is None or not self.watching or time.time() - self.last_at > max_age:
+            return None
+        return self.assessor.people.summary(self.last_at)
+
+    def count_people(self, frame):
+        """{"count", ...} for one picture, when the detector isn't watching (a question outside guidance)."""
+        if self.model is None or frame is None:
+            return None
+        h, w = frame.shape[:2]
+        people = [d for d in self.detect(frame) if d.name == "person" and d.conf >= WARN_CONF
+                  and d.y2 - d.y1 >= 0.12]
+        return {"count": len(people), "motion": None,
+                "nearest_m": min((person_distance(d, w / max(h, 1)) for d in people), default=99.0),
+                "closing": None, "boxes": people}
+
     def vlm_hint(self, ahead_text):
         """The vision-language model's description of what is ahead: its word names what the depth model
         finds close ("Stop! Pillar ahead." instead of "Obstacle ahead.")."""
@@ -807,7 +1063,8 @@ class ObstacleWatcher:
                     if depth is not None:
                         view = argus_depth.analyze(depth, frame.shape[1] / frame.shape[0])
                         self.last_depth, self.last_view, self.last_view_at = depth, view, time.time()
-                found = self.assessor.assess(dets, view=view, depth=depth)
+                found = self.assessor.assess(dets, view=view, depth=depth,
+                                             aspect=frame.shape[1] / max(frame.shape[0], 1))
             except Exception as exc:
                 print(f"[OBSTACLES] Detection failed: {type(exc).__name__}: {exc}")
                 continue

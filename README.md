@@ -261,20 +261,29 @@ and earphones. Everything works by voice, in Bangla or English.
 2. **Fast obstacle warnings** (`src/argus_obstacles.py`). A small object detector (YOLO11s, COCO
    classes) checks every camera picture, about 5 times a second, about 10 ms each on the GPU, for
    cars, buses, motorbikes, dogs, chairs, tables and people. A car, bus or motorbike that grows quickly
-   in the picture is coming closer: *"Stop! Car coming. Stand still."* **People** step aside by
-   themselves, so a person about one step ahead (within about 1.8 m) gets *"Stop! Person ahead."*
-   (*"থামুন! সামনে একজন মানুষ।"*) first, and only if they are still there two seconds later, which way to
-   go, once: *"Go left."* Further away they see the user and make way.
+   in the picture is coming closer: *"Stop! Car coming. Stand still."* **People** are counted and
+   followed from picture to picture, so ARGUS says how many there are and what they are doing, like a
+   companion: people walking away ahead of the walker get no warning (*"সামনে তিনজন মানুষ, হেঁটে চলে
+   যাচ্ছেন।"* in the calm line); people walking toward the walker are told about from about four metres
+   with the side to keep to (*"সাবধান! দুইজন মানুষ আপনার দিকে হেঁটে আসছেন। বামে এগোন।"*); someone standing in
+   the way about one step ahead gets *"থামুন! ঠিক সামনে একজন মানুষ দাঁড়িয়ে আছেন।"* and, if they are still
+   there two seconds later, which way to go. Once the way is free again: *"এখন পথ ফাঁকা। হাঁটতে পারেন।"*
+   ("Way clear now. You can walk."). *"How many people are in front of me?"* (*"কয়জন মানুষ আমার সামনে?"*) is
+   answered at once from the detector, not from a model look.
 3. **The vision-language model** about a second after each look, for a short calm line from a fixed list
    of words, each with its own fixed Bangla: *"Path clear, walk straight."* only when the depth model sees
-   nothing in the way for about four metres, *"People ahead."* (*"সামনে মানুষ আছে।"*) in a crowd,
+   nothing in the way for about four metres, *"Two people ahead, walking away."* with people in view,
    *"Ahead, shop."*, *"Ahead, glass door."*, *"On your left, door."*. Roads and vehicles are named only
    when the detector has seen a vehicle in the last few seconds (the walk video heard *"Now by a road"* and
    *"side street ahead"* on a campus). Without the depth model it also warns about walls and closed doors.
 
-**Stairs** have their own check: every guidance look also asks the model *"Are there stairs or steps in
-this photo?"* about the middle of the picture, then *"up or down?"*. Stairs seen in two looks running are
-said once per staircase, as a warning without a side, because the walker decides whether to take them:
+**Stairs** have their own check: every guidance look also asks the model about the middle of the picture,
+*"Are there stairs or steps in this photo?"* and, every other look, *"Are there stairs going down in front
+of me?"* (seen from the top, stairs look like a floor with lines). Up or down is two separate questions,
+and the direction is only said when exactly one of them says yes; otherwise just *"Careful! Stairs
+ahead."*. The stairs warning comes before any people warning (a walk test went down a staircase while
+*"Stop! Person ahead."* kept the stairs unsaid). Stairs seen in two looks running are said once per
+staircase, as a warning without a side, because the walker decides whether to take them:
 *"Careful! Stairs ahead, going up."* (*"সাবধান! সামনে উপরে ওঠার সিঁড়ি।"*), *"...going down."* (*"নিচে
 নামার সিঁড়ি"*). On the stairs, the walls and railings next to the walker are not warned about.
 
@@ -352,7 +361,7 @@ newest look sees another room (walking from one room into the next) answers say 
 was 2.5 s), at 768 px (`ARGUS_GUIDE_LOOK_PX`), without waiting for its own voice to finish, stops the model
 as soon as the three parts are written (also when it names the middle *"Aisle:"*, *"Avenue:"* or *"Path:"*,
 at most 32 words), checks which side is open at 448 px (`ARGUS_SIDE_LOOK_PX`), says stairs as soon as the
-stairs check sees them (before the main look), speaks guidance 15% faster (`ARGUS_GUIDE_TTS_RATE`), and drops a calm line whose picture is more than 3 s old when it
+stairs check sees them (before the main look), speaks guidance 30% faster (`ARGUS_GUIDE_TTS_RATE`), and drops a calm line whose picture is more than 3 s old when it
 is ready, or 4.5 s old when its voice is ready (`ARGUS_GUIDE_STALE`, `ARGUS_GUIDE_LATE`). A warning whose
 picture is more than 2.5 s old by the time it would play is dropped too (the walker has passed it), and
 the next picture that still shows the thing warns again at once. In a walk test the lines came later and
@@ -471,7 +480,7 @@ uses ARGUS's Bangla voice (`models/voice/bn_male`).
 | `ARGUS_OCR_MAX_PX` | `1920` | Longest image side for OCR questions |
 | `ARGUS_PAUSE_THRESHOLD` | `1.0` | Seconds of silence that end a spoken question. Lower answers sooner but can cut you off mid-sentence |
 | `ARGUS_MAX_NEW_TOKENS` | `384` | Longest reply (`ARGUS_OCR_MAX_NEW_TOKENS` = 448 for reading) |
-| `ARGUS_TTS_RATE` / `ARGUS_ASSIST_TTS_RATE` | `+0%` | Voice speed, e.g. `-10%` slower, `+10%` faster |
+| `ARGUS_TTS_RATE` / `ARGUS_ASSIST_TTS_RATE` | `+0%` / `+10%` | Voice speed (Live and Screen / Assistive answers), e.g. `-10%` slower, `+10%` faster |
 | `ARGUS_GUIDE_INTERVAL` | `2.5` | Seconds between walking-guidance updates |
 | `ARGUS_GUIDE_REPEAT` | `20` | The same calm guidance line again at most this often ("Path clear" only once) |
 | `ARGUS_CROSSING_CHECK` | `1` | On streets, the zebra crossing check each guidance look; `0` = off |
@@ -481,7 +490,8 @@ uses ARGUS's Bangla voice (`models/voice/bn_male`).
 | `ARGUS_WARN_MEMORY` | `30` | Seconds a warning's picture is kept for questions about it ("what colour is the truck?") |
 | `ARGUS_FIRST_WORD_LIMIT` / `ARGUS_GUIDE_FIRST_WORD_LIMIT` | `12` / `6` | Seconds without a first word before an answer / a guidance look is stopped |
 | `ARGUS_SIDE_LOOK_PX` | `448` | Picture size for the "which side is open" check while guiding |
-| `ARGUS_GUIDE_TTS_RATE` | `+15%` | Voice speed of guidance lines and warnings |
+| `ARGUS_GUIDE_TTS_RATE` | `+30%` | Voice speed of guidance lines and warnings |
+| `ARGUS_CONVO_HOLD` | `4` | Seconds calm guidance waits after an answer while guiding, for a follow-up question |
 | `ARGUS_OBSTACLE_UNLIKELY_CONF` | `0.75` | How sure the detector must be of a bed, toilet, sofa, fridge or oven to name it (a campus bench is not a bed) |
 | `ARGUS_OBSTACLE_MODEL` / `ARGUS_OBSTACLE_CONF` | `yolo11s.pt` / `0.45` | Detector weights (downloaded into `models/`) and minimum confidence |
 | `ARGUS_DARK_LEVEL` | `25` | Average picture brightness (0-255) below which ARGUS says it is too dark to see instead of guessing; `0` = off |
