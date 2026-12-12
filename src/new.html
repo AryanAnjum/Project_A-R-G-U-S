@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ARGUS</title>
 <style>
-/* ARGUS dashboard, 2026-12-12 companion build.
+/* ARGUS dashboard, 2026-12-12 showcase build.
    Look: a Swiss poster (strict 12-column grid, one family, paper and ink) where only one thing moves freely:
    ARGUS's voice, the orange blob in the middle. It bounces with your voice (the PC microphone's level comes
    from the server) and ripples while ARGUS talks. Everything else (numbers, timings, the full conversation,
@@ -80,6 +80,11 @@ main{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:24px
 .centre canvas{position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
 .under{position:absolute;left:0;right:0;bottom:2px;display:flex;justify-content:center;gap:12px;align-items:center;font-size:13px;color:var(--g1)}
 .under .tab{color:var(--ink)}
+.wake{padding:8px 18px;font-size:14px;font-weight:700;background:var(--ink);color:var(--bg);border:1px solid var(--ink);flex:none;letter-spacing:.01em}
+.wake[aria-pressed=true]{background:transparent;color:var(--ink)}
+.wake:hover{outline:2px solid var(--bg);outline-offset:-5px}
+.wake[aria-pressed=true]:hover{outline-color:var(--ink)}
+.wake:disabled{opacity:.4;cursor:default}
 
 /* right: camera */
 .right{grid-column:10/13;display:flex;flex-direction:column;gap:14px;min-height:0}
@@ -208,6 +213,11 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
   nav button:nth-child(-n+2){border-bottom:1px solid var(--g2)}
   .pd-grid{grid-template-columns:1fr}
 }
+@media (max-width:520px){
+  header{gap:8px}
+  #phoneBtn{display:none}
+  .under{flex-wrap:wrap;row-gap:6px}
+}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
 </style>
 </head>
@@ -260,7 +270,7 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
 
     <section class="centre" aria-label="ARGUS's voice">
       <canvas id="blob" role="button" tabindex="0" aria-label="Microphone: press to turn it off or on"></canvas>
-      <div class="under"><span id="blobHint">Listening. Tap to mute</span><button type="button" class="tab" id="stopBtn" hidden>Stop talking</button></div>
+      <div class="under"><button type="button" class="wake" id="wakeBtn" aria-pressed="false" title="Wake ARGUS without saying Hey Argus, or put it to sleep (key: Space)">Wake ARGUS</button><span id="blobHint">Listening. Tap to mute</span><button type="button" class="tab" id="stopBtn" hidden>Stop talking</button></div>
     </section>
 
     <aside class="right">
@@ -280,6 +290,7 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
           <li><b>“live mode”</b> <span>ask about anything</span></li>
           <li><b>“sign mode”</b> <span>sign language</span></li>
           <li><b>“screen mode”</b> <span>read my screen</span></li>
+          <li><b>“talk in English”</b> <span>or “বাংলায় বলো”</span></li>
           <li><b>“okay stop”</b> <span>stop talking</span></li>
         </ul>
       </div>
@@ -315,8 +326,9 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
         <dt>Camera</dt><dd id="cameraRow">--</dd>
         <dt>Language</dt><dd id="langRow">Bangla</dd>
         <dt>Microphone</dt><dd id="micRow">--</dd>
+        <dt>Model</dt><dd id="modelRow">--</dd>
         <dt>Server</dt><dd id="buildRow">--</dd>
-        <dt>Dashboard</dt><dd>2026-12-12 companion build</dd>
+        <dt>Dashboard</dt><dd>2026-12-12 showcase build</dd>
       </dl>
       <div class="dsec">Last reply <span id="latMeta" style="text-transform:none;letter-spacing:0;font-weight:500"></span></div>
       <div class="stages">
@@ -375,7 +387,7 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
 "use strict";
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const DASHBOARD_BUILD = "2026-12-12 companion build";
+const DASHBOARD_BUILD = "2026-12-12 showcase build";
 
 // Background frames go to this PC's own server at full size, so a spoken "read this" has a sharp frame.
 const LIVE_FRAME = { everyMs: 1000, maxPx: 1920, quality: 0.85 };
@@ -439,6 +451,8 @@ const HANDLERS = {
   hello(d) {
     $("gpuLabel").textContent = d.gpu_name ? `${d.gpu_name} · ${d.vram_total} GB` : "--";
     $("buildRow").textContent = d.build || "--";
+    if (d.model) $("modelRow").textContent = d.model;
+    if (typeof d.awake === "boolean") { state.status = d.awake ? (state.status === "idle" ? "listening" : state.status) : "idle"; renderStatus(); }
     if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: ${DASHBOARD_BUILD}`);
     if (d.language) languageState(d.language);
     if (d.max_image_px) state.maxPx = d.max_image_px;
@@ -688,10 +702,15 @@ function renderStatus() {
   else if (state.hearing) { a = "Hearing you"; b = ""; }
   else if (state.status === "speaking") { a = "ARGUS is talking"; b = "say “okay stop” to stop"; }
   else if (state.status === "thinking") { a = "Thinking"; b = ""; }
-  else if (state.status === "idle") { a = "Asleep"; b = "say “Hey Argus”"; }
+  else if (state.status === "idle") { a = "Asleep"; b = "say “Hey Argus” or press Wake"; }
   else { a = "Listening"; b = state.mode === "assistive" ? (state.guide ? "ask anything while you walk" : "say “guide me”") : "say “guide me”, or ask"; }
   main.textContent = a; hint.textContent = b;
   $("stopBtn").hidden = !(state.connected && (state.status === "speaking" || state.status === "thinking"));
+  const awake = state.status !== "idle";
+  const wake = $("wakeBtn");
+  wake.textContent = awake ? "Sleep" : "Wake ARGUS";
+  wake.setAttribute("aria-pressed", String(awake));
+  wake.disabled = !state.connected;
   $("blobHint").textContent = !state.micAvailable ? "No microphone on this PC" : state.micEnabled ? "Listening. Tap to mute" : "Muted. Tap to listen";
   $("micRow").textContent = !state.micAvailable ? "none found" : state.micEnabled ? "on (always listening)" : "muted";
 }
@@ -758,6 +777,22 @@ requestAnimationFrame(drawBlob);
 blob.addEventListener("click", toggleMic);
 blob.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleMic(); } });
 $("stopBtn").addEventListener("click", () => send({ event: "stop" }));
+// Wake button: the same as "Hey Argus" (for a loud hall, or a visitor ARGUS doesn't hear); pressed again it
+// sleeps, like "goodbye". Space does the same when you aren't typing.
+function toggleWake() {
+  const wake = state.status === "idle";
+  if (!send({ event: "wake", on: wake })) return;
+  state.status = wake ? "listening" : "idle";  // the server confirms with assistant_status
+  renderStatus();
+}
+$("wakeBtn").addEventListener("click", toggleWake);
+addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  const t = e.target;
+  if (t && (t.closest("input, textarea, select, button, [role=button], dialog") || t.isContentEditable)) return;
+  e.preventDefault();
+  toggleWake();
+});
 
 /* ---------- modes ---------- */
 const MODE_TEXT = {
