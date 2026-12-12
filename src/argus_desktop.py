@@ -7,8 +7,8 @@ Run from the src folder:
 This starts the same backend as `python allnew.py` (one server on port 8000 that the
 Android app also connects to at ws://<this PC>:8000/ws) and shows the dashboard in a
 native window instead of a browser tab. On Windows the window uses Edge WebView2, which
-ships with Windows 10 and 11. A loading screen shows each startup step while the models
-load. Closing the window shuts the backend down.
+ships with Windows 10 and 11. A launch screen (the ARGUS eye drawing itself, then each
+loading step with a counter) shows while the models load. Closing the window shuts the backend down.
 
 If an A.R.G.U.S. server is already running on the port, the window simply attaches to it.
 
@@ -115,33 +115,148 @@ def check_gpu():
     return None
 
 
-SPLASH_HTML = """<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><style>
-  html, body { height: 100%; margin: 0; }
-  body { display: flex; align-items: center; justify-content: center;
-         background: #161a1f; color: #d5dade;
-         font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
-  .box { width: min(520px, 86vw); text-align: center; }
-  h1 { font-size: 28px; letter-spacing: 0.35em; font-weight: 600; margin: 0 0 6px; }
-  .sub { opacity: 0.6; font-size: 13px; margin-bottom: 28px; }
-  .bar { height: 3px; border-radius: 3px; background: rgba(127,127,127,0.2); overflow: hidden; }
-  .bar i { display: block; height: 100%; width: 35%; background: #86b8a5;
-           animation: slide 1.3s ease-in-out infinite; }
-  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
-  #status { margin-top: 18px; font-size: 13px; opacity: 0.75; min-height: 1.4em;
-            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .err #status { white-space: pre-wrap; text-align: left; opacity: 1; color: #e39d9d;
-                 font-family: Consolas, monospace; font-size: 12px; }
-  .err .bar { display: none; }
-</style></head><body><div class="box" id="box">
-  <h1>A.R.G.U.S.</h1>
-  <div class="sub">Starting the multimodal engine</div>
-  <div class="bar"><i></i></div>
-  <div id="status">Loading models...</div>
-</div><script>
-  function setStatus(t) { document.getElementById('status').textContent = t; }
-  function showError(t) { document.getElementById('box').className = 'box err'; setStatus(t); }
+# The launch screen. It shows while the models load, before the server can serve anything,
+# so it is one self-contained page: the fonts are put inline from assets/fonts.
+SPLASH_TEMPLATE = """<!DOCTYPE html>
+<html data-theme="__THEME__"><head><meta charset="UTF-8"><style>
+@font-face{font-family:Inter;font-weight:500;src:url(__F500__) format("woff2")}
+@font-face{font-family:Inter;font-weight:600;src:url(__F600__) format("woff2")}
+@font-face{font-family:"Inter Display";font-weight:800;src:url(__F800__) format("woff2")}
+:root{--bg:#F2F0EA;--ink:#121212;--g1:#6E6C67;--g2:#D6D3CB;--sig:#FF5A00;--warn:#C8102E;
+  --ease:cubic-bezier(.7,0,.2,1);--pad:max(2.4vw,16px)}
+:root[data-theme=dark]{--bg:#121212;--ink:#EDEBE6;--g1:#8C8A85;--g2:#2C2B29;--warn:#FF6B6B}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);
+  font:500 14px/1.45 Inter,"Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;cursor:default;user-select:none}
+.grid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(12,1fr);column-gap:24px;padding:0 var(--pad);pointer-events:none}
+.grid i{border-left:1px solid var(--g2);transform-origin:top;transform:scaleY(0);animation:grow 1.1s linear forwards}
+.grid i:last-child{border-right:1px solid var(--g2)}
+@keyframes grow{to{transform:scaleY(1)}}
+.lw{position:relative;height:100%;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:24px;
+  align-content:center;padding:0 var(--pad)}
+.eye{grid-column:1/6;width:100%;max-width:520px;height:auto;overflow:visible}
+.eye path{fill:none;stroke:var(--ink);stroke-width:7;stroke-linecap:round;stroke-dasharray:640;stroke-dashoffset:640;
+  animation:draw 1s var(--ease) forwards .5s}
+.eye path+path{animation-delay:.75s}
+.eye circle{fill:var(--sig);transform-origin:200px 110px;transform:scale(0);animation:drop .7s var(--ease) forwards 1.5s}
+.eye.look circle{animation:drop .7s var(--ease) forwards 1.5s,look 5s ease-in-out 3s infinite}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes drop{to{transform:scale(1)}}
+@keyframes look{0%,100%{transform:translateX(0)}20%{transform:translateX(-34px)}45%{transform:translateX(30px)}60%{transform:translateX(0)}}
+.word{grid-column:1/9;display:flex;font:800 clamp(84px,15vw,230px)/.85 "Inter Display",Inter,"Segoe UI",sans-serif;
+  letter-spacing:-.05em;margin-top:18px;padding-bottom:.16em;overflow:hidden}
+.word span{display:inline-block;transform:translateY(125%);animation:rise .6s var(--ease) forwards}
+@keyframes rise{to{transform:none}}
+.steps{grid-column:9/13;align-self:end;list-style:none;margin:0;padding:0}
+.steps li{border-top:1px solid var(--ink);padding:8px 0 10px;opacity:.35;transition:opacity .25s}
+.steps li.on{opacity:1}
+.steps b{font-weight:600}
+.steps span{display:block;color:var(--g1)}
+.steps .bar{height:3px;background:var(--g2);margin-top:6px}
+.steps .bar i{display:block;height:100%;width:0;background:var(--ink);transition:width .4s linear}
+.pct{position:absolute;left:var(--pad);bottom:24px;font:800 clamp(40px,6vw,88px)/1 "Inter Display",Inter,sans-serif;letter-spacing:-.04em}
+.pct small{font:500 14px/1 Inter,"Segoe UI",sans-serif;color:var(--g1);letter-spacing:0;margin-left:12px}
+.line{position:absolute;right:var(--pad);bottom:30px;width:min(48vw,640px);text-align:right;color:var(--g1);font-size:12px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.err{display:none;grid-column:6/13;align-self:end;border-top:3px solid var(--warn);padding-top:12px}
+.err h2{margin:0 0 8px;font:800 28px/1.1 "Inter Display",Inter,sans-serif;letter-spacing:-.02em;color:var(--warn)}
+.err pre{margin:0;max-height:38vh;overflow:auto;white-space:pre-wrap;font:12px/1.5 Consolas,monospace;user-select:text;cursor:text}
+.failed .steps,.failed .line{display:none}
+.failed .err{display:block}
+.failed .eye circle{fill:var(--g1)}
+.wipe{position:fixed;inset:0;background:var(--bg);clip-path:inset(100% 0 0 0);transition:clip-path .7s var(--ease);z-index:5}
+.done .wipe{clip-path:inset(0)}
+@media (max-width:1100px){.steps{grid-column:8/13}.eye{grid-column:1/6}}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important;animation-delay:0s!important;transition-duration:.01s!important}}
+</style></head><body>
+<div class="grid" id="grid" aria-hidden="true"></div>
+<div class="lw" id="lw">
+  <svg class="eye look" viewBox="0 0 400 220" aria-hidden="true"><path d="M12 110 Q200 -60 388 110"/><path d="M12 110 Q200 280 388 110"/><circle cx="200" cy="110" r="52"/></svg>
+  <div class="word" id="word" aria-label="argus"></div>
+  <ol class="steps" id="steps"></ol>
+  <div class="err" id="err"><h2>ARGUS could not start</h2><pre id="errText"></pre></div>
+</div>
+<div class="pct" id="pct">0<small id="pctNote">starting</small></div>
+<div class="line" id="line"></div>
+<div class="wipe"></div>
+<script>
+// Each step lights up when the server prints the line that starts it (see allnew.py).
+var STEPS = [
+  ["Vision model", "Qwen2-VL 2B + ARGUS fine-tune", ["Booting", "Qwen2-VL", "adapter", "Adapter"]],
+  ["Hearing", "Whisper, Bangla and English", ["Whisper"]],
+  ["Screen and sign language", "screen reader, sign models", ["screen capture", "DXCam", "MSS", "Sign language"]],
+  ["Voice", "Bangla male voice, offline", ["[TTS]", "[LANGUAGE]"]],
+  ["Warm-up", "so the first answer is quick", ["Warming up", "Warm-up done", "ARGUS server", "PC wake word"]]
+];
+var step = 0, stepAt = performance.now(), finished = false, failed = false, shown = 0;
+document.getElementById("grid").innerHTML = Array.from({length: 12}, function (_, i) { return '<i style="animation-delay:' + i * 40 + 'ms"></i>'; }).join("");
+document.getElementById("word").innerHTML = "argus".split("").map(function (c, i) { return '<span style="animation-delay:' + (1.2 + i * .08) + 's">' + c + "</span>"; }).join("");
+document.getElementById("steps").innerHTML = STEPS.map(function (s) { return "<li><b>" + s[0] + "</b><span>" + s[1] + '</span><div class="bar"><i></i></div></li>'; }).join("");
+var lis = Array.prototype.slice.call(document.querySelectorAll(".steps li"));
+function setStatus(t) {
+  document.getElementById("line").textContent = t;
+  for (var i = STEPS.length - 1; i > step; i--) {
+    if (STEPS[i][2].some(function (k) { return t.indexOf(k) >= 0; })) { step = i; stepAt = performance.now(); break; }
+  }
+}
+function ready() { finished = true; step = STEPS.length; }
+function leave() { document.body.classList.add("done"); }
+function showError(t) {
+  failed = true;
+  document.getElementById("errText").textContent = t;
+  document.body.classList.add("failed");
+  document.querySelector(".eye").classList.remove("look");
+  document.getElementById("pctNote").textContent = "stopped";
+}
+function tick(now) {
+  // Inside a step the bar creeps toward 90% (the models give no progress of their own), then
+  // fills when the next step's line arrives.
+  var inside = finished ? 0 : 0.9 * (1 - Math.exp(-(now - stepAt) / 9000));
+  var p = Math.min(1, (step + inside) / STEPS.length);
+  lis.forEach(function (li, i) {
+    var f = i < step ? 1 : i === step ? inside : 0;
+    li.classList.toggle("on", i <= step);
+    li.querySelector("i").style.width = (f * 100) + "%";
+  });
+  if (!failed) {
+    var target = Math.floor(p * 100);
+    shown = Math.max(shown, Math.min(target, shown + 2));
+    document.getElementById("pct").firstChild.nodeValue = shown;
+    document.getElementById("pctNote").textContent = shown >= 100 ? "ready" : "starting";
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
 </script></body></html>"""
+
+
+def windows_dark_mode():
+    """True when Windows apps use the dark theme, so the launch screen opens in Ink."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        light, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        return light == 0
+    except OSError:
+        return False
+
+
+def splash_html(dark=False):
+    import base64
+
+    def font(name):
+        try:
+            with open(os.path.join(BASE_DIR, "assets", "fonts", name), "rb") as f:
+                return "data:font/woff2;base64," + base64.b64encode(f.read()).decode("ascii")
+        except OSError:  # no bundled font: Segoe UI is used instead
+            return "about:blank"
+
+    return (SPLASH_TEMPLATE.replace("__THEME__", "dark" if dark else "light")
+            .replace("__F500__", font("inter-500.woff2"))
+            .replace("__F600__", font("inter-600.woff2"))
+            .replace("__F800__", font("inter-display-800.woff2")))
 
 
 def port_in_use(port):
@@ -247,14 +362,15 @@ def run_window(debug=False):
 
     backend = Backend()
     attach = port_in_use(PORT)
+    dark = windows_dark_mode()
     window = webview.create_window(
         "A.R.G.U.S.",
         url=URL if attach else None,
-        html=None if attach else SPLASH_HTML,
+        html=None if attach else splash_html(dark),
         width=1440,
         height=900,
         min_size=(960, 640),
-        background_color="#161a1f",
+        background_color="#121212" if dark else "#F2F0EA",
         text_select=True,
     )
 
@@ -275,11 +391,17 @@ def run_window(debug=False):
             backend.start()
             tee.active = False
             print(f"\n[SYSTEM] A.R.G.U.S. running at {URL} (desktop window)")
-            window.load_url(URL)
+            # Let the counter reach 100, wipe the screen, then open the app. The app skips
+            # its own short intro because this launch screen already played.
+            window.evaluate_js("ready()")
+            time.sleep(0.9)
+            window.evaluate_js("leave()")
+            time.sleep(0.75)
+            window.load_url(URL + "?launched=1")
         except Exception as exc:
             tee.active = False
             traceback.print_exc()
-            message = f"A.R.G.U.S. could not start:\n{type(exc).__name__}: {exc}\n\nSee the console for details."
+            message = f"{type(exc).__name__}: {exc}\n\nThe console window shows the details."
             window.evaluate_js(f"showError({json.dumps(message)})")
 
     webview.start(boot, debug=debug, private_mode=False)

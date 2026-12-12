@@ -504,6 +504,17 @@ for _word, _bn in CALM_BN.items():
     PHRASES_BN[f"Ahead, {_word}."] = f"সামনে {_bn}।"
     PHRASES_BN[f"On your left, {_word}."] = f"বামে {_bn}।"
     PHRASES_BN[f"On your right, {_word}."] = f"ডানে {_bn}।"
+# People: how many, and what they are doing (argus_obstacles.PeopleWatch): "Two people ahead, walking away."
+PEOPLE_COUNT_BN = {"One person": "একজন মানুষ", "Two people": "দুইজন মানুষ", "Three people": "তিনজন মানুষ",
+                   "Four people": "চারজন মানুষ", "Many people": "অনেক মানুষ"}
+for _who, _bn in PEOPLE_COUNT_BN.items():
+    PHRASES_BN[f"{_who} ahead."] = f"সামনে {_bn}।"
+    PHRASES_BN[f"{_who} ahead, walking away."] = f"সামনে {_bn}, হেঁটে চলে যাচ্ছেন।"
+    PHRASES_BN[f"{_who} coming toward you."] = f"{_bn} আপনার দিকে হেঁটে আসছেন।"
+    PHRASES_BN[f"{_who} standing right in front of you."] = f"ঠিক সামনে {_bn} দাঁড়িয়ে আছেন।"
+PHRASES_BN["Way clear now."] = "এখন পথ ফাঁকা।"
+PHRASES_BN["You can walk."] = "হাঁটতে পারেন।"
+PHRASES_BN["No one is in front of you."] = "আপনার সামনে কেউ নেই।"
 _PHRASE_KEYS = {" ".join(k.lower().split()): v for k, v in PHRASES_BN.items()}
 
 # Obstacles the walking guidance warns about (the same words as HAZARD_WORDS in allnew.py).

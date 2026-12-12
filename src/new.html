@@ -2,511 +2,431 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>A.R.G.U.S. Dashboard</title>
-<!-- Fully offline: system fonts and inline SVG icons, no CDN. -->
-<script>
-  // Apply the saved theme before first paint (dark by default; the header button switches it).
-  try { document.documentElement.dataset.theme = localStorage.getItem("argus-theme") || "dark"; }
-  catch (e) { document.documentElement.dataset.theme = "dark"; }
-</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARGUS</title>
 <style>
-/* Night (default): soft blue-grey, never pure black or white, a muted sage accent and
-   off-white text, so long sessions are easy on the eyes. Day: warm paper tones. */
-:root, :root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #161a1f;
-  --surface: #1d2228;
-  --surface-2: #232930;
-  --hover: #2a3139;
-  --border: #2b323a;
-  --border-strong: #3b444e;
-  --text: #d5dade;
-  --body: #c3c9cf;
-  --muted: #9099a3;
-  --dim: #69737e;
-  --ink: #e4e8eb;
-  --accent: #86b8a5;
-  --on-accent: #10201a;
-  --accent-soft: rgba(134, 184, 165, .14);
-  --overlay: rgba(29, 34, 40, .9);
-  --overlay-border: rgba(255, 255, 255, .07);
-  --feed-bg: #111418;
-  --bubble: #252c34;
-  --bar-track: #2a3139;
-  --scroll: #343c45;
-  --green: #8fc9a3;
-  --green-bg: rgba(143, 201, 163, .12);
-  --red: #e39d9d;
-  --red-bg: rgba(227, 157, 157, .12);
-  --amber: #dcbd82;
-  --amber-bg: rgba(220, 189, 130, .12);
-  --blue: #94b6dd;
-  --blue-bg: rgba(148, 182, 221, .12);
-  --shadow: 0 1px 2px rgba(0, 0, 0, .25);
+/* ARGUS dashboard, 2026-12-12 companion build.
+   Look: a Swiss poster (strict 12-column grid, one family, paper and ink) where only one thing moves freely:
+   ARGUS's voice, the orange blob in the middle. It bounces with your voice (the PC microphone's level comes
+   from the server) and ripples while ARGUS talks. Everything else (numbers, timings, the full conversation,
+   the activity log) is in the Info drawer. Fonts are bundled in assets/fonts, so it looks the same offline. */
+@font-face{font-family:Inter;font-weight:400;font-display:swap;src:url(/assets/fonts/inter-400.woff2) format("woff2")}
+@font-face{font-family:Inter;font-weight:500;font-display:swap;src:url(/assets/fonts/inter-500.woff2) format("woff2")}
+@font-face{font-family:Inter;font-weight:600;font-display:swap;src:url(/assets/fonts/inter-600.woff2) format("woff2")}
+@font-face{font-family:Inter;font-weight:700;font-display:swap;src:url(/assets/fonts/inter-700.woff2) format("woff2")}
+@font-face{font-family:"Inter Display";font-weight:800;font-display:swap;src:url(/assets/fonts/inter-display-800.woff2) format("woff2")}
+:root{--bg:#F2F0EA;--ink:#141414;--g1:#7E7B74;--g2:#D9D6CE;--g3:#E8E5DD;--paper:#FFFFFF;--sig:#FF5A00;--warn:#C8102E;
+  --ease:cubic-bezier(.7,0,.2,1);--sans:Inter,"Nirmala UI","Noto Sans Bengali",system-ui,"Segoe UI",sans-serif;
+  --display:"Inter Display",Inter,"Nirmala UI",system-ui,sans-serif;--bn:"Nirmala UI","Noto Sans Bengali",Inter,sans-serif;color-scheme:light}
+:root[data-theme=dark]{--bg:#121212;--ink:#EDEBE6;--g1:#8C8A85;--g2:#2E2D2A;--g3:#1F1E1C;--paper:#1A1A19;--warn:#FF5C6C;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans);overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;padding:0}
+:focus-visible{outline:2px solid var(--sig);outline-offset:2px}
+[hidden]{display:none!important}
+.bn,[lang=bn]{font-family:var(--bn)}
+.app{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;padding:0 max(2.4vw,16px)}
+
+/* header */
+header{display:flex;align-items:center;gap:14px;height:64px;border-bottom:1px solid var(--g2)}
+.mark{display:flex;align-items:center;gap:10px;flex:none;font:800 24px/1 var(--display);letter-spacing:-.03em}
+.mark svg{width:34px;height:22px}
+.status{margin-left:auto;min-width:0;font-size:14px;color:var(--g1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status b{color:var(--ink);font-weight:600;margin-right:8px}
+.status.offline b{color:var(--warn)}
+.seg{display:flex;border:1px solid var(--ink);flex:none}
+.seg button{padding:6px 11px;font-size:13px;font-weight:600}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.tab{padding:6px 13px;border:1px solid var(--ink);font-size:13px;font-weight:600;white-space:nowrap;flex:none}
+.tab.linked{background:var(--ink);color:var(--bg)}
+.tab:hover,.seg button:hover{outline:2px solid var(--ink);outline-offset:-4px}
+.langnote{font-size:12px;color:var(--g1);max-width:220px;min-width:0;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.langnote.warn{color:var(--warn)}
+
+/* main grid */
+main{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:24px;padding-block:22px;min-height:0}
+.left{grid-column:1/5;display:flex;flex-direction:column;gap:18px;min-height:0}
+.mode{font:800 clamp(56px,min(8.4vw,14vh),136px)/.9 var(--display);letter-spacing:-.045em;margin:0}
+.modenote{margin:10px 0 0;font-size:14px;color:var(--g1);max-width:34ch}
+.talk{margin-top:auto;display:grid;gap:14px;min-height:0}
+.line{border-top:1px solid var(--g2);padding-top:8px}
+.who{font-size:12px;color:var(--g1);font-weight:500;display:flex;gap:8px;align-items:center}
+.who .tag{font-size:10px;font-weight:700;letter-spacing:.06em;padding:1px 5px;border:1px solid var(--g1)}
+.who .tag.warn{border-color:var(--warn);color:var(--warn)}
+.said{font-size:clamp(17px,1.55vw,23px);font-weight:600;line-height:1.3;margin-top:3px;min-height:1.3em;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.sub{font-size:13px;color:var(--g1);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ask{display:flex;border:1px solid var(--g2)}
+.ask input{flex:1;border:0;background:transparent;padding:9px 10px;font-size:14px;outline:none}
+.ask button{padding:0 11px;font-size:12px;font-weight:600;border-left:1px solid var(--g2);color:var(--g1)}
+.ask button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.ask:focus-within{border-color:var(--ink)}
+
+/* sign language */
+.sign{display:grid;gap:10px}
+.caption{border-top:1px solid var(--ink);padding-top:8px}
+.caption .src{font-size:clamp(20px,2vw,30px);font-weight:700;line-height:1.25;min-height:1.25em}
+.caption .meta{font-size:12px;color:var(--g1);margin-top:4px}
+.signrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.signrow select{border:1px solid var(--ink);background:var(--bg);padding:5px 8px;font-size:13px}
+.signrow .tab{padding:5px 10px}
+.slt-state{font-size:13px;color:var(--g1)}
+.slt-state.signing{color:var(--sig);font-weight:600}
+
+/* centre: the voice */
+.centre{grid-column:5/10;position:relative;min-height:300px}
+.centre canvas{position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.under{position:absolute;left:0;right:0;bottom:2px;display:flex;justify-content:center;gap:12px;align-items:center;font-size:13px;color:var(--g1)}
+.under .tab{color:var(--ink)}
+
+/* right: camera */
+.right{grid-column:10/13;display:flex;flex-direction:column;gap:14px;min-height:0}
+.cam{position:relative;aspect-ratio:16/9;background:#0d0d0d;overflow:hidden;display:block;width:100%}
+.cam canvas{width:100%;height:100%;display:block}
+.cam .lbl{position:absolute;left:0;bottom:0;background:var(--ink);color:var(--bg);font-size:12px;font-weight:600;padding:4px 8px}
+.cam .open{position:absolute;right:0;top:0;background:var(--ink);color:var(--bg);font-size:11px;font-weight:600;padding:3px 7px;opacity:0;transition:opacity .2s}
+.cam:hover .open,.cam:focus-visible .open{opacity:1}
+.camsel{display:flex;flex-direction:column;gap:8px}
+.camsel .seg button{flex:1}
+.camsel select{border:1px solid var(--g2);background:var(--bg);padding:5px 8px;font-size:12px;width:100%}
+.hints{border-top:1px solid var(--g2);padding-top:8px;font-size:14px}
+.hints p{margin:0 0 6px;color:var(--g1);font-size:12px}
+.hints ul{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.hints b{font-weight:600}
+.hints span{color:var(--g1)}
+
+/* modes */
+nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--ink);margin-bottom:16px}
+nav button{text-align:left;padding:12px 16px 14px;border-right:1px solid var(--g2);min-height:70px;transition:background .25s var(--ease),color .25s var(--ease)}
+nav button:last-child{border-right:0}
+nav b{display:block;font:800 21px/1.15 var(--display);letter-spacing:-.02em}
+nav small{font-size:12px;color:var(--g1)}
+nav button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+nav button[aria-pressed=true] small{color:var(--bg);opacity:.7}
+nav button:hover:not([aria-pressed=true]){background:var(--g3)}
+
+/* info drawer */
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(460px,100%);background:var(--paper);border-left:1px solid var(--ink);transform:translateX(102%);
+  transition:transform .45s var(--ease);z-index:20;display:flex;flex-direction:column}
+.drawer.open{transform:none}
+.dhead{display:flex;justify-content:space-between;align-items:center;padding:18px 22px 10px}
+.dhead h2{font:800 32px/1 var(--display);letter-spacing:-.03em;margin:0}
+.dtabs{display:flex;margin:0 22px;border:1px solid var(--ink)}
+.dtabs button{flex:1;padding:6px 8px;font-size:13px;font-weight:600}
+.dtabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+.dbody{flex:1;overflow-y:auto;padding:14px 22px 22px}
+.big{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--ink)}
+.big>div{padding:10px 0 12px;border-bottom:1px solid var(--g2)}
+.big>div:nth-child(odd){border-right:1px solid var(--g2);padding-right:12px}
+.big>div:nth-child(even){padding-left:14px}
+.big em{font:800 40px/1 var(--display);font-style:normal;display:block;letter-spacing:-.04em;white-space:nowrap}
+.big em small{font:600 16px var(--sans);letter-spacing:0}
+.big span{font-size:12px;color:var(--g1)}
+.meter{height:6px;background:var(--g2);margin-top:8px}
+.meter i{display:block;height:100%;width:0;background:var(--ink);transition:width .6s var(--ease)}
+.meter i.hot{background:var(--warn)}
+.dsec{margin-top:18px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--g1)}
+.rows{margin:8px 0 0;display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:14px}
+.rows dt{color:var(--g1)}
+.rows dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.stages{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:13px;margin-top:8px;font-variant-numeric:tabular-nums}
+.stages .total{font-weight:700}
+.sentences{display:grid;grid-template-columns:auto 1fr 1fr 1fr;gap:2px 12px;font-size:12px;margin-top:6px;font-variant-numeric:tabular-nums;color:var(--g1)}
+.sentences .h{font-weight:700}
+.sentences .heard{color:var(--ink);font-weight:600}
+.sentences .cut{text-decoration:line-through}
+.replay{margin-top:18px}
+.chat{display:grid;gap:10px}
+.msg{border-top:1px solid var(--g2);padding-top:6px}
+.msg .body{font-size:15px;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg .body.secondary{font-size:12px;font-weight:400;color:var(--g1)}
+.msg.user .body{font-weight:700}
+.msg.system .body{color:var(--g1);font-weight:400;font-size:13px}
+.log{display:grid;gap:8px}
+.log-entry{border-top:1px solid var(--g2);padding-top:5px}
+.log-meta{font-size:11px;color:var(--g1);letter-spacing:.04em}
+.log-msg{font-size:13px;overflow-wrap:anywhere}
+
+/* camera pop-up */
+.pop{position:fixed;inset:0;background:rgba(10,10,10,.93);z-index:30;display:grid;place-items:center;padding:max(3vw,16px)}
+.pop figure{margin:0;width:min(1500px,100%);display:flex;flex-direction:column;gap:10px;max-height:100%}
+.pop canvas{width:100%;aspect-ratio:16/9;max-height:calc(100vh - 110px);display:block;background:#000;animation:wipe .5s var(--ease)}
+.pop figcaption{display:flex;justify-content:space-between;align-items:center;color:#EDEBE6;font-size:14px;gap:12px}
+.pop button{color:#EDEBE6;border:1px solid #EDEBE6;padding:6px 12px;font-weight:600;font-size:13px}
+@keyframes wipe{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}
+
+/* connect phone */
+dialog{border:1px solid var(--ink);background:var(--paper);color:var(--ink);padding:0;width:min(560px,94vw)}
+dialog::backdrop{background:rgba(10,10,10,.55)}
+.pd{padding:20px 22px;display:grid;gap:12px}
+.pd h2{font:800 28px/1 var(--display);letter-spacing:-.03em;margin:0;display:flex;justify-content:space-between;align-items:center}
+.pd-grid{display:grid;grid-template-columns:200px 1fr;gap:16px}
+.phone-qr{background:#fff;padding:8px;display:grid;place-items:center;min-height:200px;font-size:12px;color:#444;text-align:center}
+.phone-qr img{width:100%;display:block}
+.pd ol{margin:0;padding-left:18px;font-size:14px;display:grid;gap:4px}
+.phone-addr{display:flex;gap:8px;align-items:center;margin-top:6px}
+.phone-addr code{font-size:13px;border:1px solid var(--g2);padding:3px 6px}
+.phone-addr button{font-size:12px;border:1px solid var(--ink);padding:3px 8px}
+.phone-note{font-size:12px;color:var(--g1);margin:0}
+.phone-row{display:flex;gap:10px;align-items:center;font-size:14px;border-top:1px solid var(--g2);padding-top:6px}
+.phone-row .dot{width:8px;height:8px;background:var(--sig);border-radius:50%}
+.phone-row .meta{color:var(--g1);font-size:12px;margin-left:auto}
+.phone-empty{color:var(--g1);font-size:13px}
+
+/* launch screen (a short one here; the desktop app shows the full one while the models load) */
+.launch{position:fixed;inset:0;z-index:50;background:var(--bg);overflow:hidden}
+.launch.gone{clip-path:inset(0 0 100% 0);transition:clip-path .7s var(--ease)}
+.lgrid{position:absolute;inset:0;display:grid;grid-template-columns:repeat(12,1fr);column-gap:24px;padding:0 max(2.4vw,16px);pointer-events:none}
+.lgrid i{border-left:1px solid var(--g2);transform-origin:top;transform:scaleY(0);animation:grow .9s linear forwards}
+.lgrid i:last-child{border-right:1px solid var(--g2)}
+@keyframes grow{to{transform:scaleY(1)}}
+.lw{position:relative;height:100%;display:flex;flex-direction:column;justify-content:center;padding:0 max(2.4vw,16px)}
+.eye{width:min(42vw,520px);height:auto;overflow:visible}
+.eye path{fill:none;stroke:var(--ink);stroke-width:7;stroke-linecap:round;stroke-dasharray:640;stroke-dashoffset:640;animation:draw .8s var(--ease) forwards .3s}
+.eye path+path{animation-delay:.5s}
+.eye circle{fill:var(--sig);transform-origin:200px 110px;transform:scale(0);animation:drop .6s var(--ease) forwards 1.05s}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes drop{to{transform:scale(1)}}
+.word{display:flex;font:800 clamp(84px,15vw,230px)/.85 var(--display);letter-spacing:-.05em;margin-top:18px;padding-bottom:.16em;overflow:hidden}
+.word span{display:inline-block;transform:translateY(125%);animation:rise .55s var(--ease) forwards}
+@keyframes rise{to{transform:none}}
+
+@media (max-width:1180px){
+  #statusHint,.langnote:not(.warn){display:none}
 }
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #efede6;
-  --surface: #f8f6f0;
-  --surface-2: #f2f0e9;
-  --hover: #e9e6dd;
-  --border: #e0ddd3;
-  --border-strong: #c9c5b9;
-  --text: #2b2c27;
-  --body: #3a3b35;
-  --muted: #6c6d65;
-  --dim: #92938b;
-  --ink: #2b2c27;
-  --accent: #4f7d6b;
-  --on-accent: #f6f4ee;
-  --accent-soft: rgba(79, 125, 107, .12);
-  --overlay: rgba(248, 246, 240, .93);
-  --overlay-border: rgba(0, 0, 0, .07);
-  --feed-bg: #e4e1d8;
-  --bubble: #ece9e1;
-  --bar-track: #e4e1d8;
-  --scroll: #cfcbc0;
-  --green: #47745a;
-  --green-bg: #e3eee5;
-  --red: #a64b4b;
-  --red-bg: #f3e4e2;
-  --amber: #8a6a32;
-  --amber-bg: #f2ead9;
-  --blue: #3f5f86;
-  --blue-bg: #e2e9f1;
-  --shadow: 0 1px 2px rgba(0, 0, 0, .04);
+@media (max-width:860px){
+  body{overflow:auto}
+  .app{height:auto;min-height:100%}
+  main{grid-template-columns:minmax(0,1fr);row-gap:18px}
+  .left,.centre,.right{grid-column:1/-1}
+  .centre{order:-1;min-height:280px}
+  .status,.langnote,#themeSeg{display:none}
+  nav{grid-template-columns:1fr 1fr}
+  nav button:nth-child(2){border-right:0}
+  nav button:nth-child(-n+2){border-bottom:1px solid var(--g2)}
+  .pd-grid{grid-template-columns:1fr}
 }
-:root {
-  --font: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, "Nirmala UI", "Noto Sans Bengali", "Vrinda", sans-serif;
-  --mono: "Cascadia Mono", Consolas, "SFMono-Regular", Menlo, monospace;
-  --radius: 8px;
-}
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html, body { height: 100%; }
-body {
-  background: var(--bg); color: var(--text); font-family: var(--font); font-size: 13px;
-  display: flex; flex-direction: column; overflow: hidden; -webkit-font-smoothing: antialiased;
-  transition: background .25s ease, color .25s ease;
-}
-button { font-family: inherit; cursor: pointer; user-select: none; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.icon { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-thumb { background: var(--scroll); border-radius: 6px; }
-
-/* Header */
-header {
-  height: 56px; flex: none; padding: 0 22px; background: var(--surface); border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-}
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand-mark { width: 27px; height: 27px; border-radius: 6px; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; }
-.brand-name { font-weight: 650; letter-spacing: .08em; font-size: 15px; color: var(--ink); }
-.brand-tag { font-family: var(--mono); font-size: 10px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); padding: 2px 7px; border-radius: 3px; }
-.header-right { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 12px; }
-.badge { display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: .03em; }
-.badge.ok { background: var(--green-bg); color: var(--green); }
-.badge.off { background: var(--red-bg); color: var(--red); }
-.dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.theme-btn { width: 30px; height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--muted); display: grid; place-items: center; }
-.theme-btn:hover { color: var(--ink); background: var(--hover); }
-.lang-switch { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); padding: 2px; }
-.lang-btn { border: none; background: transparent; color: var(--muted); padding: 4px 9px; border-radius: 4px; font-size: 12px; font-weight: 500; line-height: 1.3; }
-.lang-btn:hover:not(.active) { background: var(--hover); color: var(--ink); }
-.lang-btn.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.lang-note { font-size: 11px; color: var(--muted); max-width: 300px; line-height: 1.25; text-align: right; }
-.lang-note.warn { color: var(--warn, #d9822b); }
-.theme-btn .icon { width: 15px; height: 15px; }
-:root[data-theme="light"] .theme-btn .sun, :root:not([data-theme="light"]) .theme-btn .moon { display: none; }
-
-/* Layout */
-main {
-  flex: 1; min-height: 0; display: grid; grid-template-columns: 250px minmax(0, 1fr) 310px;
-  gap: 14px; padding: 14px 18px;
-}
-.col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; }
-.panel-title { padding: 12px 15px; border-bottom: 1px solid var(--border); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
-.panel-title small { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--dim); }
-
-/* Metrics */
-.metrics { padding: 15px; display: flex; flex-direction: column; gap: 14px; }
-.metric-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
-.bar { height: 4px; background: var(--bar-track); border-radius: 2px; overflow: hidden; }
-.bar > div { height: 100%; width: 0; background: var(--accent); transition: width .4s ease, background .4s ease; }
-.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.tile { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 10px 11px; display: flex; flex-direction: column; gap: 2px; }
-.tile .k { font-size: 9px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
-.tile .v { font-family: var(--mono); font-size: 16px; font-weight: 600; color: var(--ink); }
-.stages { display: grid; grid-template-columns: 1fr auto; row-gap: 5px; column-gap: 8px; font-size: 11px; color: var(--muted); }
-.stages span:nth-child(even) { font-family: var(--mono); color: var(--ink); text-align: right; }
-.stages .total { font-weight: 650; color: var(--accent) !important; }
-.sent-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 10px; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); border-top: 1px solid var(--border); padding-top: 12px; }
-.sentences { display: grid; grid-template-columns: auto 1fr 1fr 1fr; column-gap: 8px; row-gap: 4px; font-size: 11px; max-height: 168px; overflow-y: auto; }
-.sentences .h { font-size: 9px; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); text-align: right; }
-.sentences .h:first-child { text-align: left; }
-.sentences .n { color: var(--muted); font-family: var(--mono); }
-.sentences .v { font-family: var(--mono); color: var(--ink); text-align: right; }
-.sentences .v.heard { color: var(--accent); }
-.sentences .cut { opacity: .5; text-decoration: line-through; }
-.sentences .empty { grid-column: 1 / -1; color: var(--dim); }
-
-/* Log */
-.log { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 15px; display: flex; flex-direction: column; gap: 10px; font-family: var(--mono); font-size: 10.5px; }
-.log-entry { padding-bottom: 9px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 3px; }
-.log-entry:last-child { border-bottom: none; }
-.log-meta { color: var(--dim); font-size: 10px; display: flex; align-items: center; gap: 6px; }
-.log-meta::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--dim); }
-.log-entry.qwen .log-meta::before { background: var(--amber); }
-.log-entry.slt .log-meta::before { background: var(--blue); }
-.log-entry.system .log-meta::before { background: var(--green); }
-.log-msg { color: var(--body); line-height: 1.5; overflow-wrap: anywhere; }
-
-/* Feed */
-.feed { flex: 1; min-height: 0; position: relative; background: var(--feed-bg); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-#feedCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.feed-top { position: absolute; top: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
-.modes { display: flex; background: var(--overlay); border: 1px solid var(--overlay-border); border-radius: 7px; padding: 3px; gap: 2px; flex-wrap: wrap; backdrop-filter: blur(8px); }
-.mode-btn { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; color: var(--muted); padding: 7px 11px; border-radius: 5px; font-size: 12px; font-weight: 500; }
-.mode-btn .icon { width: 14px; height: 14px; }
-.mode-btn:hover:not(.active) { background: var(--hover); color: var(--ink); }
-.mode-btn.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.feed-left { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
-.cams[hidden] { display: none; }
-.cam-btn { display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; color: var(--muted); padding: 5px 9px; border-radius: 5px; font-size: 11px; font-weight: 500; }
-.cam-btn .icon { width: 13px; height: 13px; }
-.cam-btn:hover:not(.active) { background: var(--hover); color: var(--ink); }
-.cam-btn.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.cam-select { background: var(--overlay); color: var(--ink); border: 1px solid var(--overlay-border); border-radius: 5px; padding: 4px 6px; font-size: 11px; max-width: 220px; backdrop-filter: blur(8px); }
-.cam-select[hidden] { display: none; }
-.feed-tag { background: var(--overlay); border: 1px solid var(--overlay-border); border-radius: 5px; padding: 6px 9px; font-family: var(--mono); font-size: 10px; color: var(--muted); backdrop-filter: blur(8px); transition: color .2s ease, border-color .2s ease; }
-.feed-tag .px { color: var(--ink); margin-left: 6px; }
-.feed-tag.ocr { color: var(--accent); border-color: var(--accent); }
-.feed-tag.ocr .px { color: var(--accent); }
-
-/* Sign language overlay */
-.slt { position: absolute; left: 12px; right: 12px; bottom: 12px; display: none; flex-direction: column; gap: 8px; }
-.slt.on { display: flex; }
-.slt-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--overlay); border: 1px solid var(--overlay-border); border-radius: 7px; padding: 6px 8px; backdrop-filter: blur(8px); }
-.slt-bar select { font-family: inherit; font-size: 12px; padding: 5px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); color: var(--ink); }
-.slt-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-right: auto; }
-.slt-state .dot { background: var(--dim); }
-.slt-state.signing { color: var(--blue); } .slt-state.signing .dot { background: var(--blue); animation: blink 1s infinite; }
-.slt-state.translating { color: var(--amber); } .slt-state.translating .dot { background: var(--amber); }
-.small-btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); background: var(--surface-2); color: var(--ink); padding: 5px 9px; border-radius: 4px; font-size: 12px; }
-.small-btn:hover { background: var(--hover); }
-.caption { background: var(--overlay); border: 1px solid var(--overlay-border); border-radius: 7px; padding: 12px 14px; display: none; backdrop-filter: blur(8px); }
-.caption.on { display: block; }
-.caption .src { font-size: 18px; font-weight: 600; color: var(--ink); line-height: 1.35; }
-.caption .en { font-size: 14px; color: var(--muted); margin-top: 4px; }
-.caption .meta { font-family: var(--mono); font-size: 10px; color: var(--dim); margin-top: 6px; }
-@keyframes blink { 50% { opacity: .35; } }
-
-/* Status strip */
-.status-strip { flex: none; display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 14px; font-size: 12px; color: var(--muted); }
-.status-strip .dot { width: 8px; height: 8px; background: var(--dim); }
-.status-strip.listening .dot { background: var(--green); }
-.status-strip.thinking .dot { background: var(--amber); animation: blink .9s infinite; }
-.status-strip.speaking .dot { background: var(--blue); animation: blink .6s infinite; }
-.status-strip .hint { margin-left: auto; color: var(--dim); font-size: 11px; }
-
-/* Console */
-.console { flex: none; display: flex; align-items: center; gap: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px; }
-.console:focus-within { border-color: var(--border-strong); }
-.console input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font-family: inherit; font-size: 13px; color: var(--text); padding: 6px 8px; }
-.console input::placeholder { color: var(--dim); }
-.icon-btn { width: 34px; height: 34px; flex: none; border: none; border-radius: 6px; background: transparent; color: var(--muted); display: grid; place-items: center; }
-.icon-btn:hover { background: var(--hover); color: var(--ink); }
-.icon-btn.on { background: var(--green-bg); color: var(--green); }
-.icon-btn.off { background: var(--red-bg); color: var(--red); }
-.ocr-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 600; }
-.ocr-btn:hover { background: var(--hover); color: var(--ink); }
-.ocr-btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.ocr-btn[hidden] { display: none; }
-
-/* Chat */
-.chat { flex: 1; min-height: 0; overflow-y: auto; padding: 15px; display: flex; flex-direction: column; gap: 16px; }
-.msg { display: flex; flex-direction: column; gap: 5px; max-width: 95%; line-height: 1.55; }
-.msg.user { align-self: flex-end; }
-.msg .who { font-size: 10px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); display: flex; gap: 6px; align-items: center; }
-.msg.user .who { justify-content: flex-end; }
-.msg .body { color: var(--body); white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.user .body { background: var(--bubble); border: 1px solid var(--border); padding: 8px 11px; border-radius: 8px 8px 2px 8px; }
-.msg.system .body { color: var(--muted); }
-.msg .body.secondary { color: var(--muted); font-size: .86em; }
-.tag { font-size: 9px; padding: 1px 5px; border-radius: 3px; background: var(--accent); color: var(--on-accent); letter-spacing: .04em; }
-.tag.sign { background: var(--blue); color: var(--on-accent); }
-.tag.route { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
-.tag.warn { background: #c62828; color: #fff; }
-.msg.unsure .body { color: var(--muted); font-style: italic; }
-.demo-btn { height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--muted); font-weight: 700; font-size: 12px; }
-.demo-btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-/* Connect phone */
-.phone-btn { height: 30px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 600; }
-.phone-btn:hover { color: var(--ink); background: var(--hover); }
-.phone-btn .icon { width: 14px; height: 14px; }
-.phone-btn.linked { color: var(--green); border-color: var(--green); background: var(--green-bg); }
-.phone-dialog { width: min(680px, calc(100vw - 32px)); margin: auto; padding: 0; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 18px 60px rgba(0, 0, 0, .45); }
-.phone-dialog::backdrop { background: rgba(0, 0, 0, .55); }
-.phone-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); }
-.phone-head h2 { margin: 0; font-size: 15px; font-weight: 650; color: var(--ink); }
-.phone-head .theme-btn { border: none; background: transparent; }
-.phone-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 20px; padding: 18px; }
-.phone-qr { width: 220px; height: 220px; border-radius: 8px; background: #fff; display: grid; place-items: center; color: #555; font-size: 12px; text-align: center; padding: 10px; }
-.phone-qr img { width: 100%; height: 100%; display: block; }
-.phone-steps { margin: 0 0 14px; padding-left: 18px; color: var(--body); font-size: 13px; line-height: 1.55; }
-.phone-label { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
-.phone-addr { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.phone-addr code { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13px; color: var(--ink); background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 6px 9px; overflow-wrap: anywhere; }
-.phone-note { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 8px 0 0; }
-.phone-list { border-top: 1px solid var(--border); padding: 14px 18px 18px; }
-.phone-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); font-size: 13px; color: var(--ink); margin-top: 6px; }
-.phone-row .dot { color: var(--green); }
-.phone-row .meta { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); }
-.phone-empty { font-size: 13px; color: var(--muted); }
-@media (max-width: 640px) { .phone-body { grid-template-columns: 1fr; justify-items: center; } .phone-btn span { display: none; } }
-
-/* Presenting: everything a viewer reads is larger */
-body.demo .msg { font-size: 19px; }
-body.demo .msg .who { font-size: 12px; }
-body.demo .tag { font-size: 11px; }
-body.demo .caption .src { font-size: 34px; }
-body.demo .caption .en { font-size: 24px; }
-body.demo .caption .meta { font-size: 12px; }
-body.demo #promptInput { font-size: 17px; }
-
-@media (prefers-reduced-motion: reduce) { body { transition: none; } }
-@media (max-width: 1300px) { main { grid-template-columns: 220px minmax(0, 1fr) 270px; gap: 12px; } }
-@media (max-width: 1024px) {
-  body { overflow-y: auto; height: auto; min-height: 100%; }
-  main { display: flex; flex-direction: column; padding: 12px; }
-  .col.center { order: -1; }
-  .feed { min-height: 52vh; flex: none; }
-  .col.left .panel.log-panel, .col.right .panel { min-height: 260px; }
-}
-@media (max-width: 640px) {
-  header { padding: 0 12px; }
-  .brand-tag, #gpuLabel { display: none; }
-  .mode-btn { padding: 7px 8px; }
-  .status-strip .hint { display: none; }
-  .ocr-btn span { display: none; }
-}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01s!important;transition-duration:.01s!important}}
 </style>
 </head>
 <body>
-
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
-  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
-  <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3z"/></symbol>
-  <symbol id="i-assist" viewBox="0 0 24 24"><circle cx="12" cy="4.5" r="2"/><path d="M12 7v6m0 0l-3 8m3-8l3 8M7 10h10"/></symbol>
-  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.9-2.4L3.4 16.9a2 2 0 0 1 2.8-2.9L8 15.8"/></symbol>
-  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/></symbol>
-  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M2 2l20 20M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.6"/><path d="M17 16.9A7 7 0 0 1 5 11v-1m14 0v1a7 7 0 0 1-.1 1.2M12 18v4"/></symbol>
-  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></symbol>
-  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 9h10M7 12h10M7 15h6"/></symbol>
-  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
-  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></symbol>
-  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
-  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
-  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10.5 18.5h3"/></symbol>
-  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
-  <symbol id="i-head" viewBox="0 0 24 24"><path d="M5 21v-1a7 7 0 0 1 14 0v1"/><circle cx="12" cy="9" r="4"/><rect x="9.5" y="1.5" width="5" height="3.5" rx="1"/></symbol>
-</svg>
-
-<header>
-  <div class="brand">
-    <div class="brand-mark"><svg class="icon"><use href="#i-eye"/></svg></div>
-    <span class="brand-name">ARGUS</span>
-    <span class="brand-tag">EDGE V3</span>
-  </div>
-  <div class="header-right">
-    <span id="gpuLabel">GPU --</span>
-    <button type="button" class="phone-btn" id="phoneBtn" title="Connect a phone on the same network"><svg class="icon"><use href="#i-phone"/></svg><span id="phoneBtnText">Connect phone</span></button>
-    <span class="lang-note" id="langNote" hidden></span>
-    <div class="lang-switch" id="langSwitch" role="group" aria-label="Language ARGUS speaks" title="Language ARGUS speaks, answers and listens in, in every mode. Bangla is the default; press English to switch everything to English. You can also say: Argus, speak English.">
-      <button type="button" class="lang-btn active" data-lang="bn" lang="bn">বাংলা</button>
-      <button type="button" class="lang-btn" data-lang="en">English</button>
+<div class="app">
+  <header>
+    <div class="mark"><svg viewBox="0 0 34 22" aria-hidden="true"><path d="M2 11 Q17 -4 32 11" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M2 11 Q17 26 32 11" fill="none" stroke="currentColor" stroke-width="2.6"/><circle cx="17" cy="11" r="4.6" fill="#FF5A00"/></svg>argus</div>
+    <div class="status offline" id="status" role="status"><b id="statusMain">Connecting</b><span id="statusHint"></span></div>
+    <span class="langnote" id="langNote" hidden></span>
+    <button type="button" class="tab" id="phoneBtn" title="Connect a phone on the same network"><span id="phoneBtnText">Connect phone</span></button>
+    <div class="seg" id="langSwitch" role="group" aria-label="Language ARGUS speaks and listens in" title="The language ARGUS speaks and listens in, in every mode. You can also say: Argus, speak English.">
+      <button type="button" class="bn" data-lang="bn" aria-pressed="true">বাংলা</button><button type="button" data-lang="en" aria-pressed="false">English</button>
     </div>
-    <button type="button" class="demo-btn" id="demoBtn" title="Large text for presenting: bigger chat and captions" aria-pressed="false">Aa</button>
-    <button type="button" class="theme-btn" id="themeBtn" title="Switch between night and day colors"><svg class="icon sun"><use href="#i-sun"/></svg><svg class="icon moon"><use href="#i-moon"/></svg></button>
-    <span class="badge off" id="connBadge"><span class="dot"></span><span id="connText">CONNECTING</span></span>
-  </div>
-</header>
-
-<dialog class="phone-dialog" id="phoneDialog" aria-labelledby="phoneTitle">
-  <div class="phone-head">
-    <h2 id="phoneTitle">Connect a phone</h2>
-    <button type="button" class="theme-btn" id="phoneClose" title="Close"><svg class="icon"><use href="#i-x"/></svg></button>
-  </div>
-  <div class="phone-body">
-    <div class="phone-qr" id="phoneQr">Loading…</div>
-    <div>
-      <ol class="phone-steps">
-        <li>Put the phone on the <b>same Wi-Fi</b> as this PC, or join this PC to the phone's hotspot.</li>
-        <li>Open the <b>A.R.G.U.S.</b> app. It lists this PC by itself: tap <b id="phonePcName">this PC</b>.</li>
-        <li>If it isn't listed, tap <b>Scan QR code</b> in the app, or type the address below.</li>
-      </ol>
-      <p class="phone-label">This PC's address</p>
-      <div id="phoneAddrs"></div>
-      <p class="phone-note" id="phoneNote">The phone only sends voice and camera and shows the answers. All models run on this PC. If the phone can't connect, allow A.R.G.U.S. (Python) through Windows Firewall on private networks.</p>
+    <div class="seg" id="themeSeg" role="group" aria-label="Colours">
+      <button type="button" data-theme-btn="light" aria-pressed="true">Paper</button><button type="button" data-theme-btn="dark" aria-pressed="false">Ink</button>
     </div>
+    <button type="button" class="tab" id="infoBtn" aria-expanded="false" aria-controls="drawer">Info</button>
+  </header>
+
+  <main>
+    <section class="left">
+      <div>
+        <h1 class="mode" id="modeWord">Screen</h1>
+        <p class="modenote" id="modeNote"></p>
+      </div>
+      <div class="sign" id="signBox" hidden>
+        <div class="caption">
+          <div class="who">Signed</div>
+          <div class="src" id="captionSrc"></div>
+          <div class="sub" id="captionEn"></div>
+          <div class="meta" id="captionMeta"></div>
+        </div>
+        <div class="signrow">
+          <select id="sltLang" aria-label="Sign language"></select>
+          <button type="button" class="tab" id="sltTranslate">Translate now</button>
+          <button type="button" class="tab" id="sltClear">Clear</button>
+        </div>
+        <div class="slt-state" id="sltState">Show your hands to start signing</div>
+      </div>
+      <div class="talk">
+        <div class="line"><div class="who">You</div><div class="said" id="youSaid"></div><div class="sub" id="youSub"></div></div>
+        <div class="line"><div class="who" id="argusWho">ARGUS</div><div class="said" id="argusSaid"></div><div class="sub" id="argusSub"></div></div>
+        <div class="ask">
+          <input type="text" id="promptInput" placeholder="Or type a question" autocomplete="off" aria-label="Type a question">
+          <button type="button" id="ocrBtn" aria-pressed="false" title="Read small text at full 1920 px resolution (or say: read this)">OCR</button>
+          <button type="button" id="sendBtn" title="Send">Ask</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="centre" aria-label="ARGUS's voice">
+      <canvas id="blob" role="button" tabindex="0" aria-label="Microphone: press to turn it off or on"></canvas>
+      <div class="under"><span id="blobHint">Listening. Tap to mute</span><button type="button" class="tab" id="stopBtn" hidden>Stop talking</button></div>
+    </section>
+
+    <aside class="right">
+      <button type="button" class="cam" id="camBtn" aria-label="Open the camera view large">
+        <canvas id="feedCanvas"></canvas><span class="lbl" id="camLabel">Screen</span><span class="open">Open</span>
+      </button>
+      <div class="camsel" id="camChoice" hidden>
+        <div class="seg" id="camSwitch" role="group" aria-label="Camera">
+          <button type="button" data-cam="pc" aria-pressed="true">Webcam</button><button type="button" data-cam="head" aria-pressed="false">Head-mount</button><button type="button" data-cam="phone" aria-pressed="false">Phone</button>
+        </div>
+        <select id="headCamSel" aria-label="Which camera is the head-mount camera" hidden><option value="auto">Head-mount: pick automatically</option></select>
+      </div>
+      <div class="hints">
+        <p>Say it, or tap a mode below</p>
+        <ul>
+          <li><b>“guide me”</b> <span>walking guide</span></li>
+          <li><b>“live mode”</b> <span>ask about anything</span></li>
+          <li><b>“sign mode”</b> <span>sign language</span></li>
+          <li><b>“screen mode”</b> <span>read my screen</span></li>
+          <li><b>“okay stop”</b> <span>stop talking</span></li>
+        </ul>
+      </div>
+    </aside>
+  </main>
+
+  <nav aria-label="Modes">
+    <button type="button" data-nav="guide" aria-pressed="false"><b>Guide</b><small id="guideSmall">walk with me</small></button>
+    <button type="button" data-nav="live" aria-pressed="false"><b>Live</b><small>ask about anything</small></button>
+    <button type="button" data-nav="slt" aria-pressed="false"><b>Sign</b><small>sign language</small></button>
+    <button type="button" data-nav="screen" aria-pressed="true"><b>Screen</b><small>read my screen</small></button>
+  </nav>
+</div>
+
+<aside class="drawer" id="drawer" aria-label="Information">
+  <div class="dhead"><h2>Information</h2><button type="button" class="tab" id="closeInfo">Close</button></div>
+  <div class="dtabs" role="tablist">
+    <button type="button" role="tab" aria-selected="true" data-tab="statusTab">Status</button>
+    <button type="button" role="tab" aria-selected="false" data-tab="chatTab">Conversation</button>
+    <button type="button" role="tab" aria-selected="false" data-tab="logTab">Activity</button>
   </div>
-  <div class="phone-list">
-    <p class="phone-label">Connected phones</p>
+  <div class="dbody">
+    <section id="statusTab" role="tabpanel">
+      <div class="big">
+        <div><em id="vramText">--</em><span>Graphics memory</span><div class="meter"><i id="vramBar"></i></div></div>
+        <div><em id="gpuTemp">--</em><span>GPU temperature</span></div>
+        <div><em id="firstAudio">--</em><span>First audio after a question</span></div>
+        <div><em id="guideLatency">--</em><span>Guidance: picture to voice</span></div>
+      </div>
+      <dl class="rows">
+        <dt>Graphics card</dt><dd id="gpuLabel">--</dd>
+        <dt>Phones</dt><dd id="phonesRow">none connected</dd>
+        <dt>Camera</dt><dd id="cameraRow">--</dd>
+        <dt>Language</dt><dd id="langRow">Bangla</dd>
+        <dt>Microphone</dt><dd id="micRow">--</dd>
+        <dt>Server</dt><dd id="buildRow">--</dd>
+        <dt>Dashboard</dt><dd>2026-12-12 companion build</dd>
+      </dl>
+      <div class="dsec">Last reply <span id="latMeta" style="text-transform:none;letter-spacing:0;font-weight:500"></span></div>
+      <div class="stages">
+        <span>Speech to text</span><span id="stStt">--</span>
+        <span>Model first word</span><span id="stToken">--</span>
+        <span>First sentence ready</span><span id="stSentence">--</span>
+        <span>Voice made</span><span id="stTts">--</span>
+        <span class="total">First audio</span><span class="total" id="stAudio">--</span>
+        <span>Whole reply</span><span id="stDone">--</span>
+      </div>
+      <div class="dsec">Every sentence (ms) <span id="sentMeta" style="text-transform:none;letter-spacing:0;font-weight:500"></span></div>
+      <div class="sentences" id="sentences"></div>
+      <button type="button" class="tab replay" id="replay">Replay the launch screen</button>
+    </section>
+    <section id="chatTab" role="tabpanel" hidden><div class="chat" id="chat"></div></section>
+    <section id="logTab" role="tabpanel" hidden><div class="log" id="log"></div></section>
+  </div>
+</aside>
+
+<div class="pop" id="pop" hidden>
+  <figure>
+    <canvas id="popCanvas" aria-label="The camera view, large"></canvas>
+    <figcaption><span id="popLabel"></span><button type="button" id="closePop">Close</button></figcaption>
+  </figure>
+</div>
+
+<dialog id="phoneDialog" aria-labelledby="phoneTitle">
+  <div class="pd">
+    <h2 id="phoneTitle">Connect a phone <button type="button" class="tab" id="phoneClose">Close</button></h2>
+    <div class="pd-grid">
+      <div class="phone-qr" id="phoneQr">Loading…</div>
+      <div>
+        <ol>
+          <li>Put the phone on the same Wi-Fi as this PC (or this PC on the phone's hotspot).</li>
+          <li>Open the <b>A.R.G.U.S.</b> app. It lists this PC by itself: tap <b id="phonePcName">this PC</b>.</li>
+          <li>Or scan the code, or type an address below.</li>
+        </ol>
+        <div id="phoneAddrs"></div>
+      </div>
+    </div>
+    <p class="phone-note">The phone only sends voice and camera and plays the answers. All models run on this PC. If the phone can't connect, allow A.R.G.U.S. (Python) through Windows Firewall on private networks.</p>
+    <div class="dsec" style="margin-top:4px">Connected now</div>
     <div id="phoneList"><div class="phone-empty">No phone connected yet.</div></div>
   </div>
 </dialog>
 
-<main>
-  <!-- LEFT -->
-  <div class="col left">
-    <section class="panel metrics" aria-label="Hardware">
-      <div>
-        <div class="metric-row"><span>VRAM</span><span id="vramText">-- GB</span></div>
-        <div class="bar"><div id="vramBar"></div></div>
-      </div>
-      <div class="tiles">
-        <div class="tile"><span class="k">GPU temp</span><span class="v" id="gpuTemp">--</span></div>
-        <div class="tile"><span class="k">First audio</span><span class="v" id="firstAudio">--</span></div>
-        <div class="tile" style="grid-column: span 2" title="Walking guidance: from the camera picture to its voice"><span class="k">Guide</span><span class="v" id="guideLatency">--</span></div>
-      </div>
-    </section>
-    <section class="panel" aria-label="Latency of the last reply">
-      <div class="panel-title">Last reply timing <small id="latMeta"></small></div>
-      <div class="metrics">
-        <div class="stages" id="stages">
-          <span>Speech to text</span><span id="stStt">--</span>
-          <span>Model first word</span><span id="stToken">--</span>
-          <span>First sentence ready</span><span id="stSentence">--</span>
-          <span>Voice synthesis</span><span id="stTts">--</span>
-          <span class="total">First audio</span><span class="total" id="stAudio">--</span>
-          <span>Full reply generated</span><span id="stDone">--</span>
-        </div>
-        <div class="sent-head">Every sentence (ms) <small id="sentMeta"></small></div>
-        <div class="sentences" id="sentences" aria-label="Timing of each spoken sentence">
-          <span class="empty">No reply yet</span>
-        </div>
-      </div>
-    </section>
-    <section class="panel log-panel" style="flex:1">
-      <div class="panel-title">Perception stream</div>
-      <div class="log" id="log"></div>
-    </section>
+<div class="launch" id="launch" hidden aria-hidden="true">
+  <div class="lgrid"></div>
+  <div class="lw">
+    <svg class="eye" viewBox="0 0 400 220"><path d="M12 110 Q200 -60 388 110"/><path d="M12 110 Q200 280 388 110"/><circle cx="200" cy="110" r="52"/></svg>
+    <div class="word"></div>
   </div>
-
-  <!-- CENTER -->
-  <div class="col center">
-    <div class="feed">
-      <canvas id="feedCanvas"></canvas>
-      <div class="feed-top">
-        <div class="feed-left">
-        <div class="modes" role="tablist" aria-label="Mode">
-          <button type="button" class="mode-btn active" data-mode="screen"><svg class="icon"><use href="#i-screen"/></svg>Screen</button>
-          <button type="button" class="mode-btn" data-mode="live"><svg class="icon"><use href="#i-video"/></svg>Live</button>
-          <button type="button" class="mode-btn" data-mode="assistive"><svg class="icon"><use href="#i-assist"/></svg>Assistive</button>
-          <button type="button" class="mode-btn" data-mode="slt"><svg class="icon"><use href="#i-hand"/></svg>Sign</button>
-        </div>
-        <div class="modes cams" id="camSwitch" role="group" aria-label="Camera" hidden>
-          <button type="button" class="cam-btn active" data-cam="pc" title="This PC's own webcam"><svg class="icon"><use href="#i-video"/></svg>Webcam</button>
-          <button type="button" class="cam-btn" data-cam="head" title="The head-mount camera plugged into this PC"><svg class="icon"><use href="#i-head"/></svg>Head-mount</button>
-          <button type="button" class="cam-btn" data-cam="phone" title="The camera of the connected phone"><svg class="icon"><use href="#i-phone"/></svg>Phone</button>
-        </div>
-        <select class="cam-select" id="headCamSel" aria-label="Which camera is the head-mount camera" hidden><option value="auto">Head-mount: pick automatically</option></select>
-        </div>
-        <div class="feed-tag" id="feedTag">SCREEN CAPTURE</div>
-      </div>
-      <div class="slt" id="sltPanel">
-        <div class="caption" id="caption">
-          <div class="src" id="captionSrc"></div>
-          <div class="en" id="captionEn"></div>
-          <div class="meta" id="captionMeta"></div>
-        </div>
-        <div class="slt-bar">
-          <span class="slt-state" id="sltState"><span class="dot"></span><span id="sltStateText">Show your hands to start signing</span></span>
-          <select id="sltLang" aria-label="Sign language"></select>
-          <button type="button" class="small-btn" id="sltTranslate"><svg class="icon"><use href="#i-play"/></svg>Translate now</button>
-          <button type="button" class="small-btn" id="sltClear"><svg class="icon"><use href="#i-x"/></svg>Clear</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="status-strip" id="statusStrip">
-      <span class="dot"></span><span id="statusText">Asleep: say "Hey Argus"</span>
-      <span class="hint">"Read this" uses full resolution · "Okay stop" interrupts</span>
-    </div>
-
-    <div class="console">
-      <button type="button" class="icon-btn on" id="micBtn" title="PC microphone on (click to mute)" aria-pressed="true"><svg class="icon"><use href="#i-mic"/></svg></button>
-      <input type="text" id="promptInput" placeholder="Ask A.R.G.U.S. about the screen or camera..." autocomplete="off">
-      <button type="button" class="ocr-btn" id="guideBtn" hidden title="Walking guidance: describes the path ahead every few seconds (or say &quot;guide me&quot;)" aria-pressed="false"><svg class="icon"><use href="#i-assist"/></svg><span>Guide</span></button>
-      <button type="button" class="ocr-btn" id="ocrBtn" title="Read text at full 1920 px resolution" aria-pressed="false"><svg class="icon"><use href="#i-scan"/></svg><span>OCR</span></button>
-      <button type="button" class="icon-btn" id="stopBtn" title="Stop talking"><svg class="icon"><use href="#i-stop"/></svg></button>
-      <button type="button" class="icon-btn" id="sendBtn" title="Send"><svg class="icon"><use href="#i-send"/></svg></button>
-    </div>
-  </div>
-
-  <!-- RIGHT -->
-  <div class="col right">
-    <section class="panel" style="flex:1">
-      <div class="panel-title">Conversation</div>
-      <div class="chat" id="chat"></div>
-    </section>
-  </div>
-</main>
+</div>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const DASHBOARD_BUILD = "2026-12-12 companion build";
 
-const MODE_TAGS = { screen: "SCREEN CAPTURE", live: "LIVE CAMERA", assistive: "ASSISTIVE", slt: "SIGN LANGUAGE" };
-// Background frames go to this PC's own server, so they are sent at full size: a spoken "read this"
-// then has a sharp frame. The server shrinks them to 1024 px for every normal question.
+// Background frames go to this PC's own server at full size, so a spoken "read this" has a sharp frame.
 const LIVE_FRAME = { everyMs: 1000, maxPx: 1920, quality: 0.85 };
 const SIGN_FRAME = { everyMs: 80, maxPx: 640, quality: 0.7 };      // ~12 fps for sign language
 const OCR_FRAME = { maxPx: 1920, quality: 0.92 };                   // one sharp frame sent with an OCR question
 
 const state = {
-  socket: null, mode: "screen", ocr: false, micEnabled: true,
-  maxPx: 1024, ocrPx: 1920, ocrReplyActive: false, timingReplyId: null, sentenceCount: 0,   // image sizes the model gets (from the server's hello)
-  cameraOn: false, screenImg: new Image(), screenReady: false,
-  replies: new Map(), sltLanguage: "de", lastFrameSent: 0,
+  socket: null, connected: false, mode: "screen", guide: false, ocr: false, micEnabled: true, micAvailable: true,
+  status: "idle", maxPx: 1024, ocrPx: 1920, timingReplyId: null, sentenceCount: 0,
+  cameraOn: false, screenImg: new Image(), screenReady: false, replies: new Map(), sltLanguage: "de", lastFrameSent: 0,
   camera: "pc", remoteImg: null, remoteLoop: 0, head: {}, headNote: "", phones: 0,
-  language: "bn", languageChosen: false, bodies: new Map(), translations: new Map(),
+  language: "bn", languageChosen: false, bodies: new Map(), translations: new Map(), translator: {},
+  voice: 0, voiceAt: 0, lastReplyId: null, pendingGuide: false,
 };
-// Bangla is the default. Only a choice made on the buttons is remembered (a new key, so the English that
-// earlier builds saved by themselves doesn't override the new default).
 try { const l = localStorage.getItem("argus-language-choice"); if (["en", "bn"].includes(l)) { state.language = l; state.languageChosen = true; } } catch (e) { /* storage blocked */ }
 try { const c = localStorage.getItem("argus-camera"); if (["pc", "head", "phone"].includes(c)) state.camera = c; } catch (e) { /* storage blocked */ }
+
+/* ---------- theme ---------- */
+function setTheme(t, remember) {
+  document.documentElement.dataset.theme = t;
+  document.querySelectorAll("[data-theme-btn]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeBtn === t)));
+  if (remember) { try { localStorage.setItem("argus-theme", t); } catch (e) { /* storage blocked */ } }
+}
+{
+  let t = null;
+  try { t = localStorage.getItem("argus-theme"); } catch (e) { /* storage blocked */ }
+  setTheme(t === "dark" || t === "light" ? t : (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"), false);
+}
+document.querySelectorAll("[data-theme-btn]").forEach((b) => b.addEventListener("click", () => setTheme(b.dataset.themeBtn, true)));
 
 /* ---------- WebSocket ---------- */
 function wsUrl() {
   const host = location.host || "localhost:8000";
   return `${location.protocol === "https:" ? "wss" : "ws"}://${host}/ws`;
 }
-
 function send(obj) {
-  if (state.socket && state.socket.readyState === WebSocket.OPEN) {
-    state.socket.send(JSON.stringify(obj));
-    return true;
-  }
+  if (state.socket && state.socket.readyState === WebSocket.OPEN) { state.socket.send(JSON.stringify(obj)); return true; }
   return false;
 }
-
 function connect() {
   const socket = new WebSocket(wsUrl());
   state.socket = socket;
   socket.onopen = () => {
-    setConnected(true);
+    state.connected = true; renderStatus();
     send({ event: "hello", client: "dashboard" });
     fetch("/connect/info", { cache: "no-store" }).then((r) => r.json()).then((i) => renderPhones(i.phones || [])).catch(() => {});
     send({ event: "set_mode", mode: state.mode, language: state.sltLanguage });
     send({ event: "set_camera", source: state.camera });
-    // The language picked here earlier comes back after a restart, without announcing it again.
     if (state.languageChosen) send({ event: "set_language", language: state.language, quiet: true });
   };
-  socket.onclose = () => { setConnected(false); setTimeout(connect, 2000); };
+  socket.onclose = () => { state.connected = false; renderStatus(); setTimeout(connect, 2000); };
   socket.onmessage = (e) => {
     let data;
     try { data = JSON.parse(e.data); } catch { return; }
@@ -515,35 +435,29 @@ function connect() {
   };
 }
 
-function setConnected(ok) {
-  $("connBadge").className = "badge " + (ok ? "ok" : "off");
-  $("connText").textContent = ok ? "CONNECTED" : "OFFLINE";
-}
-
 const HANDLERS = {
   hello(d) {
-    $("gpuLabel").textContent = `${d.gpu_name} · ${d.vram_total} GB`;
-    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: 2026-12-10 one voice build`);
+    $("gpuLabel").textContent = d.gpu_name ? `${d.gpu_name} · ${d.vram_total} GB` : "--";
+    $("buildRow").textContent = d.build || "--";
+    if (d.build) addLog("SYSTEM", `Server: ${d.build} · dashboard: ${DASHBOARD_BUILD}`);
     if (d.language) languageState(d.language);
     if (d.max_image_px) state.maxPx = d.max_image_px;
     if (d.ocr_max_px) state.ocrPx = d.ocr_max_px;
-    updateFeedTag();
     setMicUi(d.mic_enabled, d.mic_available);
     fillLanguages(d.slt_languages || [], state.sltLanguage);
-    if (!d.slt_available) $("sltStateText").textContent = "Sign language mode is not installed on the server";
+    if (!d.slt_available) $("sltState").textContent = "Sign language mode is not installed on the server";
     if (d.pc_mode && d.pc_mode !== state.mode) applyMode(d.pc_mode, false);
   },
   mode_changed(d) {
-    if (d.language && $("sltLang").querySelector(`option[value="${d.language}"]`)) {
-      $("sltLang").value = d.language; state.sltLanguage = d.language;
-    }
-    // A voice command switched the mode: apply it and tell the server, so Sign mode starts with the
-    // selected language just like pressing the button.
+    if (d.language && $("sltLang").querySelector(`option[value="${d.language}"]`)) { $("sltLang").value = d.language; state.sltLanguage = d.language; }
     if (d.voice) { applyMode(d.mode, true); addLog("SYSTEM", `Voice: switched to ${d.mode} mode`); }
     else if (d.mode !== state.mode) applyMode(d.mode, false);
   },
   screen_frame(d) { state.screenImg.src = d.image_data; },
-  speech_recognized(d) { addMessage("user", d.typed ? "You (typed)" : "You", d.text); },
+  speech_recognized(d) {
+    addMessage("user", d.typed ? "You (typed)" : "You", d.text);
+    showLine("you", d.text, "");
+  },
   argus_reply_start(d) { startReply(d.id, d.mode, d.ocr, d.route); },
   argus_reply_delta(d) { appendReply(d.id, d.text); },
   argus_reply(d) { finishReply(d.id, d.text, d.mode, d.ocr, d.route); },
@@ -551,76 +465,79 @@ const HANDLERS = {
   language_state(d) { languageState(d); },
   guide_update(d) {
     const body = addMessage("argus", "Guide", d.text, d.warning ? "WARNING" : "GUIDE");
-    if (d.source) addSecondary(body, d.source);  // spoken in Bangla: the English it came from, smaller
+    if (d.source) addSecondary(body, d.source);
+    showLine("argus", d.text, d.source || "", d.warning ? "WARNING" : "GUIDE");
   },
   perception_log(d) { addLog(d.engine || "SYSTEM", d.text); },
   system_metrics(d) { updateMetrics(d); },
   latency(d) { updateLatency(d); },
   sentence_timing(d) { addSentenceTiming(d); },
-  assistant_status(d) { setStatus(d.state); },
+  assistant_status(d) { state.status = d.state; renderStatus(); },
   mic_status(d) { setMicUi(d.enabled, d.available); },
+  mic_level(d) { state.voice = d.speech ? Math.max(0, Math.min(1, Number(d.level) || 0)) : 0; state.voiceAt = performance.now(); state.hearing = !!d.speech; renderStatus(); },
   guide_status(d) { setGuideUi(d.on); addLog("GUIDE", d.on ? "Walking guidance on" : "Walking guidance off"); },
   slt_languages(d) { fillLanguages(d.languages, d.language); },
   slt_status(d) { setSltState(d); },
   slt_caption(d) { showCaption(d); },
-  slt_caption_english(d) {  // the caption in the listener's language (English, or Bangla when Bengali is chosen)
-    if ($("captionSrc").textContent === d.source) { $("captionEn").textContent = d.text; $("captionEn").lang = d.language || "en"; }
-  },
+  slt_caption_english(d) { if ($("captionSrc").textContent === d.source) { $("captionEn").textContent = d.text; $("captionEn").lang = d.language || "en"; } },
   slt_error(d) { addLog("SLT", d.text); setSltState({ state: "waiting", note: d.text }); },
   phones(d) { renderPhones(d.phones || []); },
   camera_state(d) { cameraState(d); },
 };
 
-/* ---------- Chat & log (always textContent: model output is never parsed as HTML) ---------- */
-const chat = $("chat");
+/* ---------- the two big lines: what you said, what ARGUS said ---------- */
+function showLine(who, text, sub, tag) {
+  const main = $(who === "you" ? "youSaid" : "argusSaid"), small = $(who === "you" ? "youSub" : "argusSub");
+  main.textContent = text || "";
+  main.lang = /[ঀ-৿]/.test(text || "") ? "bn" : "en";
+  small.textContent = sub || "";
+  if (who === "argus") {
+    const w = $("argusWho");
+    w.textContent = tag === "WARNING" || tag === "GUIDE" ? "ARGUS · guide" : "ARGUS";
+    if (tag === "WARNING") { const t = document.createElement("span"); t.className = "tag warn"; t.textContent = "WARNING"; w.appendChild(t); }
+  }
+}
 
+/* ---------- conversation (Info > Conversation) and activity; always textContent ---------- */
+const chat = $("chat");
 function addMessage(kind, who, text, tag) {
   const msg = document.createElement("div");
   msg.className = `msg ${kind}`;
   const head = document.createElement("div");
   head.className = "who";
   head.textContent = who;
-  if (tag) {
-    const t = document.createElement("span");
-    t.className = "tag" + (tag === "SIGN" ? " sign" : tag === "WARNING" ? " warn" :
-      ["WALKING", "ROAD CROSSING", "MEDICINE", "DESCRIBE", "TAKA", "GUIDE"].includes(tag) ? " route" : "");
-    t.textContent = tag;
-    head.appendChild(t);
-  }
+  if (tag) { const t = document.createElement("span"); t.className = "tag" + (tag === "WARNING" ? " warn" : ""); t.textContent = tag; head.appendChild(t); }
   const body = document.createElement("div");
   body.className = "body";
   body.textContent = text;
   msg.append(head, body);
   chat.appendChild(msg);
-  chat.scrollTop = chat.scrollHeight;
+  while (chat.children.length > 200) chat.firstChild.remove();
+  chat.parentElement.parentElement.scrollTop = chat.parentElement.parentElement.scrollHeight;
   return body;
 }
-
-// Which path answered a question, shown as a small label on the reply.
+function addSecondary(body, text) {
+  const el = document.createElement("div");
+  el.className = "body secondary";
+  el.textContent = text;
+  body.after(el);
+}
 const ROUTE_LABELS = { nav: "WALKING", crossing: "ROAD CROSSING", medicine: "MEDICINE", general: "DESCRIBE",
-                       currency: "TAKA", ocr: "OCR", screen: null, live: null };
+                       currency: "TAKA", ocr: "OCR", count: "COUNT", screen: null, live: null };
 function startReply(id, mode, ocr, route) {
   if (id && state.timingReplyId !== id) resetSentenceTimings(id);
-  state.ocrReplyActive = !!ocr; updateFeedTag();
   const label = route in ROUTE_LABELS ? ROUTE_LABELS[route] : (ocr ? "OCR" : null);
   if (!state.replies.has(id)) {
     const body = addMessage("argus", "ARGUS", "", label);
     state.replies.set(id, body);
+    state.lastReplyId = id;
+    showLine("argus", "", "");
     if (id) {
       state.bodies.set(id, body);
       if (state.bodies.size > 60) state.bodies.delete(state.bodies.keys().next().value);
       renderTranslation(id);
     }
   }
-}
-
-/* ---------- Bengali: the spoken Bangla sentence on top, the model's English answer below it ---------- */
-function addSecondary(body, text) {
-  const el = document.createElement("div");
-  el.className = "body secondary";
-  el.textContent = text;
-  body.after(el);
-  chat.scrollTop = chat.scrollHeight;
 }
 function addTranslation(id, seq, text) {
   if (!id || !text) return;
@@ -643,16 +560,49 @@ function renderTranslation(id) {
     body.before(t.el);
     body.classList.add("secondary");
   }
-  t.el.textContent = t.parts.filter(Boolean).join(" ");
-  chat.scrollTop = chat.scrollHeight;
+  const spoken = t.parts.filter(Boolean).join(" ");
+  t.el.textContent = spoken;
+  if (id === state.lastReplyId) showLine("argus", spoken, body.textContent);
+}
+function appendReply(id, text) {
+  if (!state.replies.has(id)) startReply(id);
+  const body = state.replies.get(id);
+  body.textContent += text;
+  if (id === state.lastReplyId) {
+    const t = state.translations.get(id);
+    if (t && t.el) showLine("argus", t.el.textContent, body.textContent); else showLine("argus", body.textContent, "");
+  }
+}
+function finishReply(id, text, mode, ocr, route) {
+  if (!state.replies.has(id)) startReply(id, mode, ocr, route);
+  const body = state.replies.get(id);
+  body.textContent = text;
+  state.replies.delete(id);
+  if (id === state.lastReplyId) {
+    const t = state.translations.get(id);
+    if (t && t.el && t.el.textContent) showLine("argus", t.el.textContent, text); else showLine("argus", text, "");
+  }
+}
+function addLog(engine, text) {
+  const log = $("log");
+  const entry = document.createElement("div");
+  entry.className = "log-entry";
+  const meta = document.createElement("div");
+  meta.className = "log-meta";
+  meta.textContent = `${new Date().toLocaleTimeString([], { hour12: false })} · ${String(engine).toUpperCase()}`;
+  const msg = document.createElement("div");
+  msg.className = "log-msg";
+  msg.textContent = text;
+  entry.append(meta, msg);
+  log.prepend(entry);
+  while (log.children.length > 80) log.lastChild.remove();
 }
 
-const LANGUAGE_NAMES = { en: "English", bn: "Bengali" };
+/* ---------- language ---------- */
 function languageState(d) {
-  if (["en", "bn"].includes(d.language) && d.language !== state.language) {
-    state.language = d.language;
-  }
-  document.querySelectorAll("#langSwitch .lang-btn").forEach((b) => b.classList.toggle("active", b.dataset.lang === state.language));
+  if (["en", "bn"].includes(d.language)) state.language = d.language;
+  document.querySelectorAll("#langSwitch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === state.language)));
+  $("langRow").textContent = state.language === "bn" ? "Bangla (speaks and listens)" : "English (speaks and listens)";
   state.translator = d.translator || {};
   renderLangNote();
 }
@@ -660,68 +610,41 @@ function renderLangNote() {
   const tr = state.translator || {}, note = $("langNote");
   let text = "";
   if (state.language === "bn" && tr.state === "loading") {
-    text = typeof tr.progress === "number" ? `Downloading Bengali… ${tr.progress}%` : "Getting Bengali ready…";
+    text = typeof tr.progress === "number" ? `Getting Bangla ready… ${tr.progress}%` : "Getting Bangla ready…";
   } else if (state.language === "bn" && tr.state === "error") {
-    text = /online translation/i.test(tr.error || "")
-      ? "Bengali needs internet on this PC. Check it, then press বাংলা again."
-      : /download|connect|internet/i.test(tr.error || "")
-      ? "Bengali couldn't download. Check this PC's internet, then press বাংলা again."
-      : "Bengali couldn't load on this PC. Point here for the reason, or press বাংলা to try again.";
+    text = /internet|download|connect/i.test(tr.error || "") ? "Bangla needs internet once. Check it, then press বাংলা." : "Bangla couldn't load. Press বাংলা to try again.";
   }
-  note.textContent = text; note.title = tr.error || text;
-  note.hidden = !text;
+  note.textContent = text; note.title = tr.error || text; note.hidden = !text;
   note.classList.toggle("warn", tr.state === "error");
 }
 function chooseLanguage(lang) {
   state.languageChosen = true;
   try { localStorage.setItem("argus-language-choice", lang); } catch (e) { /* storage blocked */ }
   send({ event: "set_language", language: lang });
-  addLog("LANGUAGE", lang === "bn" ? "ARGUS will speak and listen in Bangla in every mode"
-                                     : "ARGUS will speak and listen in English in every mode");
+  addLog("LANGUAGE", lang === "bn" ? "ARGUS will speak and listen in Bangla in every mode" : "ARGUS will speak and listen in English in every mode");
 }
-function appendReply(id, text) {
-  if (!state.replies.has(id)) startReply(id);
-  state.replies.get(id).textContent += text;
-  chat.scrollTop = chat.scrollHeight;
-}
-function finishReply(id, text, mode, ocr, route) {
-  if (!state.replies.has(id)) startReply(id, mode, ocr, route);
-  state.replies.get(id).textContent = text;
-  state.replies.delete(id);
-  if (state.ocrReplyActive) { state.ocrReplyActive = false; updateFeedTag(); }
-  chat.scrollTop = chat.scrollHeight;
-}
+document.querySelectorAll("#langSwitch button").forEach((b) => b.addEventListener("click", () => chooseLanguage(b.dataset.lang)));
 
-function addLog(engine, text) {
-  const log = $("log");
-  const entry = document.createElement("div");
-  const e = String(engine).toUpperCase();
-  entry.className = "log-entry " + (e.includes("QWEN") ? "qwen" : e.includes("SLT") ? "slt" : e === "SYSTEM" ? "system" : "");
-  const meta = document.createElement("div");
-  meta.className = "log-meta";
-  meta.textContent = `${new Date().toLocaleTimeString([], { hour12: false })} · ${e}`;
-  const msg = document.createElement("div");
-  msg.className = "log-msg";
-  msg.textContent = text;
-  entry.append(meta, msg);
-  log.prepend(entry);
-  while (log.children.length > 40) log.lastChild.remove();
-}
-
-/* ---------- Metrics, latency, status ---------- */
+/* ---------- metrics (Info > Status) ---------- */
 function updateMetrics(d) {
   const used = Number(d.vram_used) || 0, total = Number(d.vram_total) || 0;
-  $("vramText").textContent = total ? `${used.toFixed(1)} / ${total.toFixed(1)} GB` : `${used.toFixed(1)} GB`;
+  const v = $("vramText");
+  v.textContent = used.toFixed(1);
+  const small = document.createElement("small"); small.textContent = total ? ` / ${total.toFixed(0)} GB` : " GB"; v.appendChild(small);
   const pct = total ? Math.min(100, (used / total) * 100) : 0;
   $("vramBar").style.width = pct + "%";
-  $("vramBar").style.background = pct >= 90 ? "var(--red)" : "var(--accent)";
-  $("gpuTemp").textContent = d.temperature === "--" ? "--" : `${d.temperature}°C`;
-  $("firstAudio").textContent = d.latency === "--" ? "--" : `${d.latency} ms`;
-  if (d.guide_latency !== undefined)
-    $("guideLatency").textContent = d.guide_latency === "--" ? "--" : `${(d.guide_latency / 1000).toFixed(1)} s`;
+  $("vramBar").classList.toggle("hot", pct >= 92);
+  setBig("gpuTemp", d.temperature === "--" ? null : d.temperature, " °C");
+  setBig("firstAudio", d.latency === "--" ? null : (d.latency / 1000).toFixed(2), " s");
+  if (d.guide_latency !== undefined) setBig("guideLatency", d.guide_latency === "--" ? null : (d.guide_latency / 1000).toFixed(1), " s");
   if (d.gpu_name) $("gpuLabel").textContent = `${d.gpu_name} · ${total.toFixed(0)} GB`;
 }
-
+function setBig(id, value, unit) {
+  const el = $(id);
+  if (value === null || value === undefined) { el.textContent = "--"; return; }
+  el.textContent = String(value);
+  const s = document.createElement("small"); s.textContent = unit; el.appendChild(s);
+}
 const ms = (v) => (v === null || v === undefined ? "--" : `${v} ms`);
 function updateLatency(d) {
   $("stStt").textContent = d.stt_ms == null ? "typed" : ms(d.stt_ms);
@@ -730,125 +653,190 @@ function updateLatency(d) {
   $("stTts").textContent = ms(d.tts_synth_ms);
   $("stAudio").textContent = ms(d.first_audio_ms);
   $("stDone").textContent = ms(d.generation_done_ms);
-  $("latMeta").textContent = `${d.mode}${d.ocr ? " · OCR" : ""}${d.image_px ? " · " + d.image_px + " px" : ""}`;
+  $("latMeta").textContent = `· ${d.mode}${d.ocr ? " · OCR" : ""}${d.image_px ? " · " + d.image_px + " px" : ""}`;
 }
-
-/* Every spoken sentence of the current reply: when it was ready, how long the voice took to make it,
-   and when it started playing ("heard"). Hover a row for the sentence and the silence before it. */
 function resetSentenceTimings(id) {
-  state.timingReplyId = id;
-  state.sentenceCount = 0;
+  state.timingReplyId = id; state.sentenceCount = 0;
   const box = $("sentences");
   box.textContent = "";
-  for (const h of ["#", "Ready", "Voice", "Heard"]) {
-    const el = document.createElement("span"); el.className = "h"; el.textContent = h; box.appendChild(el);
-  }
+  for (const h of ["#", "Ready", "Voice", "Heard"]) { const el = document.createElement("span"); el.className = "h"; el.textContent = h; box.appendChild(el); }
   $("sentMeta").textContent = "";
 }
 function addSentenceTiming(d) {
   if (d.id !== state.timingReplyId) resetSentenceTimings(d.id);
   const box = $("sentences");
-  const tip = `${d.text}${d.gap_ms != null ? `\nSilence before it: ${d.gap_ms} ms` : ""}` +
-              `${d.play_ms != null ? `\nPlayed for: ${d.play_ms} ms` : ""}${d.interrupted ? "\nInterrupted" : ""}`;
+  const tip = `${d.text}${d.gap_ms != null ? `\nSilence before it: ${d.gap_ms} ms` : ""}${d.play_ms != null ? `\nPlayed for: ${d.play_ms} ms` : ""}${d.interrupted ? "\nInterrupted" : ""}`;
   const num = (v) => (v == null ? "--" : String(v));
-  const cells = [[`${d.seq + 1}`, "n"], [num(d.ready_ms), "v"], [num(d.synth_ms), "v"], [num(d.audio_ms), "v heard"]];
-  for (const [text, cls] of cells) {
+  for (const [text, cls] of [[`${d.seq + 1}`, ""], [num(d.ready_ms), ""], [num(d.synth_ms), ""], [num(d.audio_ms), "heard"]]) {
     const el = document.createElement("span");
     el.className = cls + (d.interrupted ? " cut" : "");
     el.textContent = text; el.title = tip;
     box.appendChild(el);
   }
   state.sentenceCount += 1;
-  $("sentMeta").textContent = `${state.sentenceCount} spoken`;
-  box.scrollTop = box.scrollHeight;
+  $("sentMeta").textContent = `· ${state.sentenceCount} spoken`;
 }
 
-const STATUS_TEXT = {
-  idle: 'Asleep: say "Hey Argus"', listening: "Listening", thinking: "Thinking...", speaking: "Speaking",
-};
-function setStatus(s) {
-  $("statusStrip").className = "status-strip " + s;
-  $("statusText").textContent = state.micEnabled ? (STATUS_TEXT[s] || s) : "PC microphone muted";
+/* ---------- status line and microphone ---------- */
+function renderStatus() {
+  const el = $("status"), main = $("statusMain"), hint = $("statusHint");
+  el.classList.toggle("offline", !state.connected);
+  let a, b;
+  if (!state.connected) { a = "Offline"; b = "reconnecting to the server…"; }
+  else if (!state.micAvailable) { a = "No microphone"; b = "type a question below"; }
+  else if (!state.micEnabled) { a = "Microphone off"; b = "tap the blob to turn it on"; }
+  else if (state.hearing) { a = "Hearing you"; b = ""; }
+  else if (state.status === "speaking") { a = "ARGUS is talking"; b = "say “okay stop” to stop"; }
+  else if (state.status === "thinking") { a = "Thinking"; b = ""; }
+  else if (state.status === "idle") { a = "Asleep"; b = "say “Hey Argus”"; }
+  else { a = "Listening"; b = state.mode === "assistive" ? (state.guide ? "ask anything while you walk" : "say “guide me”") : "say “guide me”, or ask"; }
+  main.textContent = a; hint.textContent = b;
+  $("stopBtn").hidden = !(state.connected && (state.status === "speaking" || state.status === "thinking"));
+  $("blobHint").textContent = !state.micAvailable ? "No microphone on this PC" : state.micEnabled ? "Listening. Tap to mute" : "Muted. Tap to listen";
+  $("micRow").textContent = !state.micAvailable ? "none found" : state.micEnabled ? "on (always listening)" : "muted";
 }
-
 function setMicUi(enabled, available = true) {
-  state.micEnabled = !!enabled && available !== false;
-  const btn = $("micBtn");
-  btn.className = "icon-btn " + (state.micEnabled ? "on" : "off");
-  btn.setAttribute("aria-pressed", String(state.micEnabled));
-  btn.title = available === false ? "No microphone found on the PC" :
-    state.micEnabled ? "PC microphone on (click to mute)" : "PC microphone muted (click to unmute)";
-  btn.querySelector("use").setAttribute("href", state.micEnabled ? "#i-mic" : "#i-mic-off");
-  if (!state.micEnabled) $("statusText").textContent = available === false ? "No microphone on the PC" : "PC microphone muted";
+  state.micAvailable = available !== false;
+  state.micEnabled = !!enabled && state.micAvailable;
+  renderStatus();
 }
+function toggleMic() { if (state.micAvailable) send({ event: "set_mic", enabled: !state.micEnabled }); }
 
-/* ---------- Modes ---------- */
-document.querySelectorAll(".mode-btn").forEach((b) => b.addEventListener("click", () => applyMode(b.dataset.mode, true)));
-
-/** Top-right tag on the feed: the mode and the image size the model gets for a question. */
-function updateFeedTag() {
-  const ocr = state.mode !== "slt" && (state.ocr || state.ocrReplyActive);
-  const px = state.mode === "slt" ? SIGN_FRAME.maxPx : (ocr ? state.ocrPx : state.maxPx);
-  const tag = $("feedTag");
-  tag.textContent = (ocr ? "OCR · " : "") + (MODE_TAGS[state.mode] || state.mode.toUpperCase()) +
-    (state.mode !== "screen" && state.camera !== "pc" ? ` · ${CAMERA_NAMES[state.camera].toUpperCase()}` : "");
-  const pxEl = document.createElement("span");
-  pxEl.className = "px"; pxEl.textContent = `${px} px`;
-  tag.appendChild(pxEl);
-  tag.classList.toggle("ocr", ocr);
-  tag.title = ocr ? "This question uses the full-resolution image for reading text"
-                  : "Image size sent to the model for a question";
+/* ---------- the blob: ARGUS's voice ---------- */
+const blob = $("blob"), bctx = blob.getContext("2d");
+let BW = 0, BH = 0, bdpr = 1;
+new ResizeObserver(() => { bdpr = window.devicePixelRatio || 1; BW = blob.clientWidth; BH = blob.clientHeight; blob.width = BW * bdpr; blob.height = BH * bdpr; }).observe(blob);
+const blobState = { level: 0, prev: 0, bounceY: 0, bounceV: 0, ring: 0, colour: [255, 90, 0] };
+const t0 = performance.now();
+function drawBlob(now) {
+  const t = (now - t0) / 1000, s = blobState;
+  if (state.hearing && now - state.voiceAt > 600) state.hearing = false;  // (a lost "quiet" message)
+  const you = state.hearing && state.micEnabled;
+  const argus = !you && state.status === "speaking";
+  const think = !you && state.status === "thinking";
+  const target = you ? Math.max(0.15, state.voice) : argus ? 0.3 + 0.18 * Math.abs(Math.sin(t * 5.3)) : 0;
+  s.level += (target - s.level) * (you ? 0.35 : 0.15);
+  // bounce: a spring kicked by the start of each loud syllable while you talk
+  if (you && s.level - s.prev > 0.06 && s.bounceV > -2) s.bounceV -= 14 * (s.level - s.prev) + 3 * s.level;
+  s.prev = s.level;
+  s.bounceV += -s.bounceY * 0.9 - s.bounceV * 0.16;
+  s.bounceY += s.bounceV * 0.16;
+  bctx.setTransform(bdpr, 0, 0, bdpr, 0, 0);
+  bctx.clearRect(0, 0, BW, BH);
+  const asleep = state.status === "idle" || !state.micEnabled || !state.connected;
+  const R = Math.min(BW, BH) * (asleep ? 0.25 : 0.29), X = BW / 2, Y = BH / 2 - 14 + s.bounceY * 4;
+  const squash = 1 + (you ? Math.max(-0.06, Math.min(0.12, -s.bounceV * 0.02)) : 0);
+  const n = 72, speed = asleep ? 0.45 : 1;
+  bctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    let r = R * (1 + 0.025 * Math.sin(a * 3 + t * 1.1 * speed) + 0.02 * Math.sin(a * 5 - t * 0.8 * speed));
+    if (you) r += R * s.level * (0.10 * Math.sin(a * 4 + t * 9) + 0.05 * Math.sin(a * 7 - t * 13));
+    if (argus) r += R * s.level * 0.12 * Math.sin(a * 9 - t * 10);
+    if (think) r *= 0.93 + 0.025 * Math.sin(t * 6);
+    const x = X + Math.cos(a) * r / squash, y = Y + Math.sin(a) * r * squash;
+    i ? bctx.lineTo(x, y) : bctx.moveTo(x, y);
+  }
+  bctx.closePath();
+  const muted = !state.micEnabled || !state.connected;
+  bctx.fillStyle = muted ? getComputedStyle(document.documentElement).getPropertyValue("--g2") : asleep ? "rgba(255,90,0,.55)" : "#FF5A00";
+  bctx.fill();
+  if (argus) {  // ARGUS speaking: thin rings travelling outwards
+    for (const off of [0, 0.5]) {
+      const k = (t * 0.8 + off) % 1;
+      bctx.beginPath(); bctx.arc(X, Y, R * (1.1 + k * 0.55), 0, Math.PI * 2);
+      bctx.strokeStyle = `rgba(255,90,0,${(1 - k) * 0.5})`; bctx.lineWidth = 2; bctx.stroke();
+    }
+  }
+  if (muted) {  // a slash across a muted microphone
+    bctx.beginPath(); bctx.moveTo(X - R * 0.5, Y + R * 0.5); bctx.lineTo(X + R * 0.5, Y - R * 0.5);
+    bctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--ink"); bctx.lineWidth = 3; bctx.stroke();
+  }
+  requestAnimationFrame(drawBlob);
 }
+requestAnimationFrame(drawBlob);
+blob.addEventListener("click", toggleMic);
+blob.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleMic(); } });
+$("stopBtn").addEventListener("click", () => send({ event: "stop" }));
 
+/* ---------- modes ---------- */
+const MODE_TEXT = {
+  assistive: ["Guide", "Walking guidance is on. ARGUS tells you what is ahead, who is coming and which way is free. Ask anything while you walk."],
+  assist: ["Assist", "Walking guidance is off. Ask about anything in front of you, or say “guide me”."],
+  live: ["Live", "Ask anything about what the camera sees: a label, a sign, a colour, a person."],
+  slt: ["Sign", "Sign in front of the camera. ARGUS shows and speaks the sentence."],
+  screen: ["Screen", "ARGUS reads and explains what is on this PC's screen."],
+};
+function renderMode(animate) {
+  const key = state.mode === "assistive" && !state.guide ? "assist" : state.mode;
+  const [word, note] = MODE_TEXT[key] || [state.mode, ""];
+  const m = $("modeWord");
+  if (m.textContent !== word && animate && !reduceMotion) {
+    m.animate([{ clipPath: "inset(0 0 100% 0)", transform: "translateY(24px)" }, { clipPath: "inset(0 0 0 0)", transform: "none" }],
+              { duration: 420, easing: "cubic-bezier(.7,0,.2,1)" });
+  }
+  m.textContent = word;
+  $("modeNote").textContent = note;
+  const nav = state.mode === "assistive" ? "guide" : state.mode;
+  document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.nav === nav)));
+  $("guideSmall").textContent = state.mode === "assistive" ? (state.guide ? "guiding · tap to stop" : "tap to start guiding") : "walk with me";
+  $("signBox").hidden = state.mode !== "slt";
+  $("camChoice").hidden = state.mode === "screen";
+  $("headCamSel").hidden = state.mode === "screen" || state.camera !== "head";
+  $("promptInput").placeholder = state.mode === "screen" ? "Or type a question about the screen" : state.mode === "slt" ? "Or type a question" : "Or type a question about what's in front";
+  renderCameraLabel();
+  renderStatus();
+}
 function applyMode(mode, notifyServer) {
+  const changed = mode !== state.mode;
   state.mode = mode;
-  document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
-  updateFeedTag();
-  $("sltPanel").classList.toggle("on", mode === "slt");
-  $("guideBtn").hidden = mode !== "assistive";
-  if (mode !== "assistive") setGuideUi(false);
-  $("promptInput").placeholder = mode === "screen" ? "Ask A.R.G.U.S. about your screen..." :
-    mode === "slt" ? "Sign in front of the camera, or type a question..." :
-    mode === "assistive" ? "Ask what's ahead, or read a medicine label..." : "Ask A.R.G.U.S. about the camera...";
-  $("camSwitch").hidden = mode === "screen";
+  if (mode !== "assistive") state.guide = false;
   syncCamera();
-  renderLangNote();
+  renderMode(changed);
   if (notifyServer) send({ event: "set_mode", mode, language: state.sltLanguage });
 }
+function setGuideUi(on) {
+  state.guide = !!on;
+  renderMode(true);
+}
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => {
+  const nav = b.dataset.nav;
+  if (nav === "guide") {
+    if (state.mode !== "assistive") { applyMode("assistive", true); setTimeout(() => send({ event: "guide", on: true }), 150); }
+    else send({ event: "guide", on: !state.guide });
+  } else {
+    applyMode(nav, true);
+  }
+}));
 
-/* ---------- Camera choice: this PC's webcam, the head-mount camera, or the phone's camera ---------- */
+/* ---------- cameras: this PC's webcam, the head-mount camera, or the phone's camera ---------- */
 const CAMERA_NAMES = { pc: "Webcam", head: "Head-mount camera", phone: "Phone camera" };
-
+function renderCameraLabel() {
+  const label = state.mode === "screen" ? "This PC's screen" : `${CAMERA_NAMES[state.camera]} · live`;
+  $("camLabel").textContent = label;
+  $("popLabel").textContent = label;
+  $("cameraRow").textContent = state.mode === "screen" ? "screen capture" : CAMERA_NAMES[state.camera] + (state.camera === "head" && state.head.name ? ` (${state.head.name})` : "");
+}
 function applyCamera(source, notifyServer) {
   state.camera = source;
   try { localStorage.setItem("argus-camera", source); } catch (e) { /* storage blocked */ }
-  document.querySelectorAll("#camSwitch .cam-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === source));
-  $("headCamSel").hidden = source !== "head" || state.mode === "screen";
+  document.querySelectorAll("#camSwitch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cam === source)));
   if (source === "head") loadHeadCameras();
   if (source === "phone" && !state.phones) addLog("CAMERA", "No phone is connected yet. Press Connect phone.");
   state.remoteImg = null;
   syncCamera();
-  updateFeedTag();
-  if (notifyServer) {
-    send({ event: "set_camera", source });
-    addLog("CAMERA", `Using the ${CAMERA_NAMES[source].toLowerCase()}`);
-  }
+  renderMode(false);
+  if (notifyServer) { send({ event: "set_camera", source }); addLog("CAMERA", `Using the ${CAMERA_NAMES[source].toLowerCase()}`); }
 }
-
-/** The browser webcam runs only for "Webcam"; the other two cameras are shown from the server. */
 function syncCamera() {
   const camMode = state.mode !== "screen";
   if (camMode && state.camera === "pc") startWebcam(); else stopWebcam();
-  $("headCamSel").hidden = !camMode || state.camera !== "head";
   if (camMode && state.camera !== "pc") startRemoteView(); else state.remoteLoop++;
 }
-
 function startRemoteView() {
   const token = ++state.remoteLoop;
   const source = state.camera;
   (async function loop() {
-    // "after" is the time stamp of the picture we already show: the PC then answers as soon as it has a
-    // newer one, so the view runs at the camera's own pace instead of asking on a timer.
     let after = "";
     while (token === state.remoteLoop) {
       let pause = 600;
@@ -858,16 +846,15 @@ function startRemoteView() {
           after = r.headers.get("X-Frame-Time") || "";
           const img = await createImageBitmap(await r.blob());
           if (token === state.remoteLoop) state.remoteImg = img;
-          pause = after ? 0 : 80;  // an older server has no time stamps: ask every 80 ms as before
+          pause = after ? 0 : 80;
         } else if (r.status === 204) {
-          pause = after ? 50 : 600;  // no newer picture within a second
+          pause = after ? 50 : 600;
         }
       } catch (e) { /* server busy or restarting */ }
       if (pause) await new Promise((res) => setTimeout(res, pause));
     }
   })();
 }
-
 async function loadHeadCameras() {
   const sel = $("headCamSel");
   try {
@@ -885,34 +872,28 @@ async function loadHeadCameras() {
     sel.value = choice && /^\d+$/.test(choice) ? choice : "auto";
   } catch (e) { /* older server without cameras */ }
 }
-
 function cameraState(d) {
   state.head = d.head || {};
   state.phones = d.phones || 0;
   state.headNote = (d.head && d.head.error) || "";
   if (d.source && d.source !== state.camera && ["pc", "head", "phone"].includes(d.source)) applyCamera(d.source, false);
-  updateFeedTag();
+  renderCameraLabel();
 }
-
-document.querySelectorAll("#camSwitch .cam-btn").forEach((b) => b.addEventListener("click", () => applyCamera(b.dataset.cam, true)));
-document.querySelectorAll("#langSwitch .lang-btn").forEach((b) => b.addEventListener("click", () => chooseLanguage(b.dataset.lang)));
+document.querySelectorAll("#camSwitch button").forEach((b) => b.addEventListener("click", () => applyCamera(b.dataset.cam, true)));
 $("headCamSel").addEventListener("change", (e) => {
   const v = e.target.value;
   send({ event: "set_head_camera", index: v === "auto" ? null : Number(v) });
   addLog("CAMERA", "Switching the head-mount camera...");
 });
 
-/* ---------- Webcam ---------- */
+/* ---------- webcam ---------- */
 const video = document.createElement("video");
 video.autoplay = true; video.muted = true; video.playsInline = true;
-// Keep the element in the page (invisible, not display:none). A detached video can stay paused on
-// its first, often black, frame in WebView2 (the desktop app), so every frame sent would be black.
+// Kept in the page (invisible, not display:none): a detached video can stay paused on its first, black frame
+// in WebView2 (the desktop app), and every frame sent would be black.
 video.setAttribute("aria-hidden", "true");
-Object.assign(video.style, { position: "fixed", left: "0", top: "0", width: "2px", height: "2px",
-                             opacity: "0", pointerEvents: "none", zIndex: "-1" });
+Object.assign(video.style, { position: "fixed", left: "0", top: "0", width: "2px", height: "2px", opacity: "0", pointerEvents: "none", zIndex: "-1" });
 document.body.appendChild(video);
-
-/** Average brightness (0-255) of a small copy of the current camera frame, or -1 if none yet. */
 function frameBrightness() {
   if (video.readyState < 2 || !video.videoWidth) return -1;
   const c = document.createElement("canvas"); c.width = 32; c.height = 18;
@@ -924,13 +905,11 @@ function frameBrightness() {
   return sum / (px.length / 4) / 3;
 }
 const grabCanvas = document.createElement("canvas");
-
 async function startWebcam() {
   if (state.cameraOn) return;
   try {
     const constraints = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } };
-    // Leave the head-mount camera to the server: prefer any other camera for "Webcam".
-    const headName = (state.head.name || "").toLowerCase();
+    const headName = (state.head.name || "").toLowerCase();  // leave the head-mount camera to the server
     if (headName && !headName.startsWith("camera ")) {
       try {
         const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
@@ -939,36 +918,25 @@ async function startWebcam() {
       } catch (e) { /* labels need permission first */ }
     }
     const stream = await navigator.mediaDevices.getUserMedia({ video: constraints, audio: false });
-    if (state.mode === "screen" || state.camera !== "pc") {  // switched away while it was starting
-      stream.getTracks().forEach((t) => t.stop());
-      return;
-    }
+    if (state.mode === "screen" || state.camera !== "pc") { stream.getTracks().forEach((t) => t.stop()); return; }
     video.srcObject = stream;
     try { await video.play(); } catch (e) { addLog("SYSTEM", `Webcam preview could not start: ${e.message || e.name}`); }
     state.cameraOn = true;
-    const track = stream.getVideoTracks()[0];
-    const s = track.getSettings();
+    const track = stream.getVideoTracks()[0], s = track.getSettings();
     addLog("SYSTEM", `Webcam on: ${track.label || "camera"} (${s.width || "?"}x${s.height || "?"}).`);
-    // Laptops often have a privacy shutter or camera key that gives a black picture instead of an error.
     setTimeout(() => {
       const b = frameBrightness();
-      if (state.cameraOn && b >= 0 && b < 6) {
-        addLog("SYSTEM", "The camera picture is black. Open the laptop's camera shutter or press its camera key " +
-                         "(often F8 or F10), and close other apps that use the camera.");
-      }
+      if (state.cameraOn && b >= 0 && b < 6) addLog("SYSTEM", "The camera picture is black. Open the laptop's camera shutter or press its camera key (often F8 or F10), and close other apps that use the camera.");
     }, 2500);
   } catch (err) {
     addLog("SYSTEM", `Webcam unavailable: ${err.message || err.name}`);
   }
 }
-
 function stopWebcam() {
   if (video.srcObject) video.srcObject.getTracks().forEach((t) => t.stop());
   video.srcObject = null;
   state.cameraOn = false;
 }
-
-/** Copy the current camera frame at its own aspect ratio (never the stretched preview), long side <= maxPx. */
 function grabFrame(maxPx, quality) {
   if (!state.cameraOn || video.readyState < 2 || !video.videoWidth) return null;
   const scale = Math.min(1, maxPx / Math.max(video.videoWidth, video.videoHeight));
@@ -977,7 +945,6 @@ function grabFrame(maxPx, quality) {
   grabCanvas.getContext("2d").drawImage(video, 0, 0, grabCanvas.width, grabCanvas.height);
   return grabCanvas.toDataURL("image/jpeg", quality);
 }
-
 function frameLoop() {
   const now = performance.now();
   const sign = state.mode === "slt";
@@ -987,81 +954,62 @@ function frameLoop() {
     const data = grabFrame(cfg.maxPx, cfg.quality);
     if (data) {
       state.lastFrameSent = now;
-      send(sign ? { event: "slt_frame", image_data: data, ts: Math.round(performance.timeOrigin + now) }
-                : { event: "video_frame", image_data: data });
+      send(sign ? { event: "slt_frame", image_data: data, ts: Math.round(performance.timeOrigin + now) } : { event: "video_frame", image_data: data });
     }
   }
   setTimeout(frameLoop, sign ? 20 : 100);
 }
 
-/* ---------- Preview (aspect-fit, no stretching) ---------- */
-const feedCanvas = $("feedCanvas");
-const feedCtx = feedCanvas.getContext("2d");
+/* ---------- the picture: the small tile, and large in the pop-up ---------- */
+const views = [$("feedCanvas"), $("popCanvas")].map((c) => ({ c, ctx: c.getContext("2d") }));
 state.screenImg.onload = () => { state.screenReady = true; };
-
-function resizeFeed() {
-  const r = feedCanvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-  feedCanvas.width = Math.max(1, Math.round(r.width * dpr));
-  feedCanvas.height = Math.max(1, Math.round(r.height * dpr));
+for (const v of views) new ResizeObserver(() => {
+  const r = v.c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  v.c.width = Math.max(1, Math.round(r.width * dpr)); v.c.height = Math.max(1, Math.round(r.height * dpr));
+}).observe(v.c);
+function waitingText() {
+  return state.mode === "screen" ? "Waiting for the screen…" :
+    state.camera === "head" ? (state.headNote || "Waiting for the head-mount camera…") :
+    state.camera === "phone" ? (state.phones ? "Waiting for the phone's camera…" : "No phone connected. Press Connect phone.") :
+    "No camera picture";
 }
-new ResizeObserver(resizeFeed).observe(feedCanvas);
-
-function drawFitted(src, sw, sh) {
-  const w = feedCanvas.width, h = feedCanvas.height, s = Math.min(w / sw, h / sh);
-  const dw = sw * s, dh = sh * s;
-  feedCtx.drawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
-}
-
-const feedColors = { bg: "", text: "" };
-function readFeedColors() {
-  const css = getComputedStyle(document.documentElement);
-  feedColors.bg = css.getPropertyValue("--feed-bg").trim();
-  feedColors.text = css.getPropertyValue("--dim").trim();
-}
-readFeedColors();
-
-function toggleTheme() {
-  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-  document.documentElement.dataset.theme = next;
-  try { localStorage.setItem("argus-theme", next); } catch (e) { /* storage blocked: still switches */ }
-  readFeedColors();
-}
-$("themeBtn").addEventListener("click", toggleTheme);
-
-function drawFeed() {
-  const w = feedCanvas.width, h = feedCanvas.height;
-  feedCtx.fillStyle = feedColors.bg;
-  feedCtx.fillRect(0, 0, w, h);
+function drawView(v) {
+  const { c, ctx } = v, w = c.width, h = c.height;
+  ctx.fillStyle = "#0d0d0d"; ctx.fillRect(0, 0, w, h);
   const remote = state.mode !== "screen" && state.camera !== "pc";
-  if (remote && state.remoteImg) {
-    drawFitted(state.remoteImg, state.remoteImg.width, state.remoteImg.height);
-  } else if (!remote && state.mode !== "screen" && state.cameraOn && video.readyState >= 2) {
-    drawFitted(video, video.videoWidth, video.videoHeight);
-  } else if (state.mode === "screen" && state.screenReady) {
-    drawFitted(state.screenImg, state.screenImg.naturalWidth, state.screenImg.naturalHeight);
-  } else {
-    feedCtx.fillStyle = feedColors.text;
-    feedCtx.font = `${13 * (window.devicePixelRatio || 1)}px "Segoe UI", system-ui, sans-serif`;
-    feedCtx.textAlign = "center";
-    const waiting = state.mode === "screen" ? "Waiting for screen capture..." :
-      state.camera === "head" ? (state.headNote || "Waiting for the head-mount camera...") :
-      state.camera === "phone" ? (state.phones ? "Waiting for the phone's camera..." : "No phone connected. Press Connect phone.") :
-      "No camera feed";
-    // Long notes (a camera problem) are wrapped to the width of the feed.
-    const words = waiting.split(" "), lines = [];
-    let line = "";
-    for (const word of words) {
-      const next = line ? line + " " + word : word;
-      if (line && feedCtx.measureText(next).width > w * 0.8) { lines.push(line); line = word; } else line = next;
-    }
-    lines.push(line);
-    const lh = 20 * (window.devicePixelRatio || 1);
-    lines.forEach((l, i) => feedCtx.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * lh));
+  let src = null, sw = 0, sh = 0;
+  if (remote && state.remoteImg) { src = state.remoteImg; sw = src.width; sh = src.height; }
+  else if (!remote && state.mode !== "screen" && state.cameraOn && video.readyState >= 2) { src = video; sw = video.videoWidth; sh = video.videoHeight; }
+  else if (state.mode === "screen" && state.screenReady) { src = state.screenImg; sw = src.naturalWidth; sh = src.naturalHeight; }
+  if (src && sw && sh) {
+    const s = Math.min(w / sw, h / sh), dw = sw * s, dh = sh * s;
+    ctx.drawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    return;
   }
-  requestAnimationFrame(drawFeed);
+  const dpr = window.devicePixelRatio || 1;
+  ctx.fillStyle = "#8C8A85";
+  ctx.font = `500 ${13 * dpr}px Inter, "Segoe UI", sans-serif`;
+  ctx.textAlign = "center";
+  const words = waitingText().split(" "), lines = [];
+  let line = "";
+  for (const word of words) {
+    const next = line ? line + " " + word : word;
+    if (line && ctx.measureText(next).width > w * 0.84) { lines.push(line); line = word; } else line = next;
+  }
+  lines.push(line);
+  const lh = 19 * dpr;
+  lines.forEach((l, i) => ctx.fillText(l, w / 2, h / 2 + (i - (lines.length - 1) / 2) * lh));
 }
+function drawFeeds() {
+  drawView(views[0]);
+  if (!$("pop").hidden) drawView(views[1]);
+  requestAnimationFrame(drawFeeds);
+}
+$("camBtn").addEventListener("click", () => { $("pop").hidden = false; $("closePop").focus(); });
+$("closePop").addEventListener("click", () => { $("pop").hidden = true; });
+$("pop").addEventListener("click", (e) => { if (e.target === $("pop")) $("pop").hidden = true; });
 
-/* ---------- Prompt console ---------- */
+/* ---------- typing a question ---------- */
 function sendPrompt() {
   const input = $("promptInput");
   const text = input.value.trim();
@@ -1071,28 +1019,13 @@ function sendPrompt() {
     const frame = grabFrame(OCR_FRAME.maxPx, OCR_FRAME.quality);
     if (frame) msg.image_data = frame;
   }
-  if (send(msg)) input.value = "";
-  else addLog("SYSTEM", "Not connected to the server.");
+  if (send(msg)) input.value = ""; else addLog("SYSTEM", "Not connected to the server.");
 }
-
 $("sendBtn").addEventListener("click", sendPrompt);
 $("promptInput").addEventListener("keydown", (e) => { if (e.key === "Enter") sendPrompt(); });
-$("stopBtn").addEventListener("click", () => send({ event: "stop" }));
-$("micBtn").addEventListener("click", () => send({ event: "set_mic", enabled: !state.micEnabled }));
-function setGuideUi(on) {
-  state.guide = !!on;
-  $("guideBtn").classList.toggle("on", state.guide);
-  $("guideBtn").setAttribute("aria-pressed", String(state.guide));
-}
-$("guideBtn").addEventListener("click", () => send({ event: "guide", on: !state.guide }));
-$("ocrBtn").addEventListener("click", () => {
-  state.ocr = !state.ocr;
-  $("ocrBtn").classList.toggle("on", state.ocr);
-  $("ocrBtn").setAttribute("aria-pressed", String(state.ocr));
-  updateFeedTag();
-});
+$("ocrBtn").addEventListener("click", () => { state.ocr = !state.ocr; $("ocrBtn").setAttribute("aria-pressed", String(state.ocr)); });
 
-/* ---------- Sign language ---------- */
+/* ---------- sign language ---------- */
 function fillLanguages(langs, selected) {
   const sel = $("sltLang");
   sel.textContent = "";
@@ -1105,31 +1038,23 @@ function fillLanguages(langs, selected) {
   }
   if (selected) { sel.value = selected; state.sltLanguage = selected; }
 }
-$("sltLang").addEventListener("change", (e) => {
-  state.sltLanguage = e.target.value;
-  send({ event: "slt_language", language: state.sltLanguage });
-});
+$("sltLang").addEventListener("change", (e) => { state.sltLanguage = e.target.value; send({ event: "slt_language", language: state.sltLanguage }); });
 $("sltTranslate").addEventListener("click", () => send({ event: "slt_control", action: "translate" }));
-$("sltClear").addEventListener("click", () => { send({ event: "slt_control", action: "clear" }); $("caption").classList.remove("on"); });
-
+$("sltClear").addEventListener("click", () => { send({ event: "slt_control", action: "clear" }); $("captionSrc").textContent = ""; $("captionEn").textContent = ""; $("captionMeta").textContent = ""; });
 function setSltState(d) {
   const el = $("sltState");
   el.className = "slt-state " + (d.state || "waiting");
-  const text = d.state === "signing" ? `Signing... ${d.seconds || 0}s (lower your hands to translate)` :
-    d.state === "translating" ? `Translating ${d.seconds || 0}s of signing...` :
+  el.textContent = d.state === "signing" ? `Signing… ${d.seconds || 0} s (lower your hands to translate)` :
+    d.state === "translating" ? `Translating ${d.seconds || 0} s of signing…` :
     d.note || (d.hands ? "Hands visible" : "Show your hands to start signing");
-  $("sltStateText").textContent = text;
 }
-
 function showCaption(d) {
-  $("caption").classList.add("on");
   const conf = typeof d.confidence === "number" ? ` · ${Math.round(d.confidence)}% sure` : "";
-  $("captionMeta").textContent = `${d.sign_language} → ${d.language.toUpperCase()} · ${d.seconds}s of signing · ${d.translate_ms} ms${conf}`;
+  $("captionMeta").textContent = `${d.sign_language} → ${String(d.language).toUpperCase()} · ${d.seconds} s of signing · ${d.translate_ms} ms${conf}`;
   if (d.unsure) {
     $("captionSrc").textContent = "Not sure, please sign again";
     $("captionEn").textContent = d.guess ? `Best guess: ${d.guess}` : "";
-    const body = addMessage("argus", "Sign", `Not sure, please sign again (best guess: ${d.guess || "-"})`, "SIGN");
-    body.parentElement.classList.add("unsure");
+    addMessage("argus", "Sign", `Not sure, please sign again (best guess: ${d.guess || "-"})`, "SIGN");
     return;
   }
   $("captionSrc").textContent = d.text || "(no translation)";
@@ -1137,72 +1062,52 @@ function showCaption(d) {
   addMessage("argus", "Sign", d.text, "SIGN");
 }
 
-/* ---------- Connect phone ---------- */
-// The phone apps are companions: voice and camera go to this PC, answers come back. This panel
-// shows how to reach the PC (QR code, address) and which phones are connected right now.
+/* ---------- connect a phone ---------- */
 const PLATFORM_NAMES = { ios: "iPhone", android: "Android" };
-
 function renderPhones(phones) {
   const n = phones.length;
   $("phoneBtn").classList.toggle("linked", n > 0);
   $("phoneBtnText").textContent = n === 0 ? "Connect phone" : n === 1 ? "1 phone" : `${n} phones`;
+  $("phonesRow").textContent = n === 0 ? "none connected" : phones.map((p) => p.name).join(", ");
   const list = $("phoneList");
   list.textContent = "";
-  if (!n) {
-    const empty = document.createElement("div");
-    empty.className = "phone-empty";
-    empty.textContent = "No phone connected yet.";
-    list.appendChild(empty);
-    return;
-  }
+  if (!n) { const empty = document.createElement("div"); empty.className = "phone-empty"; empty.textContent = "No phone connected yet."; list.appendChild(empty); return; }
   for (const p of phones) {
-    const row = document.createElement("div");
-    row.className = "phone-row";
-    const dot = document.createElement("span");
-    dot.className = "dot";
+    const row = document.createElement("div"); row.className = "phone-row";
+    const dot = document.createElement("span"); dot.className = "dot";
     const name = document.createElement("span");
     const kind = PLATFORM_NAMES[p.platform];
     name.textContent = kind && !String(p.name).includes(kind) ? `${p.name} (${kind})` : p.name;
-    const meta = document.createElement("span");
-    meta.className = "meta";
+    const meta = document.createElement("span"); meta.className = "meta";
     meta.textContent = `${String(p.mode || "").toUpperCase()} · ${p.address || ""}`;
     row.append(dot, name, meta);
     list.appendChild(row);
   }
 }
-
 async function loadConnectInfo() {
   let info;
   try { info = await (await fetch("/connect/info", { cache: "no-store" })).json(); }
   catch { $("phoneQr").textContent = "Couldn't read this PC's address."; return; }
   $("phonePcName").textContent = info.discovery ? `ARGUS on ${info.name}` : "this PC";
-  const addrs = $("phoneAddrs");
-  addrs.textContent = "";
-  const qr = $("phoneQr");
-  qr.textContent = "";
+  const addrs = $("phoneAddrs"), qr = $("phoneQr");
+  addrs.textContent = ""; qr.textContent = "";
   if (!info.addresses.length) {
     qr.textContent = "This PC isn't on a network.";
-    addrs.textContent = "Connect this PC to Wi-Fi or to the phone's hotspot, then open this panel again.";
+    addrs.textContent = "Connect this PC to Wi-Fi or to the phone's hotspot, then open this again.";
   } else if (info.qr) {
     const img = document.createElement("img");
     img.alt = "QR code to connect the phone app to this PC";
     img.src = "/connect/qr.svg?t=" + Date.now();
     qr.appendChild(img);
   } else {
-    qr.textContent = "QR code needs the segno package (pip install segno). You can still type the address.";
+    qr.textContent = "The QR code needs the segno package (pip install segno). You can still type the address.";
   }
   info.addresses.forEach((ip, i) => {
-    const row = document.createElement("div");
-    row.className = "phone-addr";
-    const code = document.createElement("code");
-    code.textContent = `${ip}:${info.port}`;
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.className = "small-btn";
-    copy.textContent = "Copy";
+    const row = document.createElement("div"); row.className = "phone-addr";
+    const code = document.createElement("code"); code.textContent = `${ip}:${info.port}`;
+    const copy = document.createElement("button"); copy.type = "button"; copy.textContent = "Copy";
     copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(info.ws_urls[i]); copy.textContent = "Copied"; }
-      catch { copy.textContent = "Select and copy"; }
+      try { await navigator.clipboard.writeText(info.ws_urls[i]); copy.textContent = "Copied"; } catch { copy.textContent = "Select and copy"; }
       setTimeout(() => { copy.textContent = "Copy"; }, 1500);
     });
     row.append(code, copy);
@@ -1210,27 +1115,45 @@ async function loadConnectInfo() {
   });
   renderPhones(info.phones || []);
 }
-
 $("phoneBtn").addEventListener("click", () => { $("phoneDialog").showModal(); loadConnectInfo(); });
 $("phoneClose").addEventListener("click", () => $("phoneDialog").close());
 $("phoneDialog").addEventListener("click", (e) => { if (e.target === $("phoneDialog")) $("phoneDialog").close(); });
 
-/* ---------- Presenting (large text) ---------- */
-function setDemo(on) {
-  document.body.classList.toggle("demo", on);
-  $("demoBtn").classList.toggle("on", on);
-  $("demoBtn").setAttribute("aria-pressed", String(on));
-  try { localStorage.setItem("argus-demo", on ? "1" : "0"); } catch {}
-}
-$("demoBtn").addEventListener("click", () => setDemo(!document.body.classList.contains("demo")));
-try { if (localStorage.getItem("argus-demo") === "1") setDemo(true); } catch {}
+/* ---------- Info drawer ---------- */
+const drawer = $("drawer");
+function openInfo(open) { drawer.classList.toggle("open", open); $("infoBtn").setAttribute("aria-expanded", String(open)); }
+$("infoBtn").addEventListener("click", () => openInfo(!drawer.classList.contains("open")));
+$("closeInfo").addEventListener("click", () => openInfo(false));
+document.querySelectorAll(".dtabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".dtabs button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+  for (const id of ["statusTab", "chatTab", "logTab"]) $(id).hidden = id !== b.dataset.tab;
+}));
+addEventListener("keydown", (e) => { if (e.key === "Escape") { $("pop").hidden = true; openInfo(false); } });
 
-/* ---------- Start ---------- */
-addMessage("system", "System", 'Online. Say "Hey Argus" or type a question. Turn on OCR (or say "read this") to read small text at full resolution.');
+/* ---------- a short launch screen (the desktop app shows the full one while the models load) ---------- */
+function launch() {
+  const l = $("launch");
+  l.querySelector(".lgrid").innerHTML = Array.from({ length: 12 }, (_, i) => `<i style="animation-delay:${i * 30}ms"></i>`).join("");
+  l.querySelector(".word").innerHTML = [..."argus"].map((c, i) => `<span style="animation-delay:${0.85 + i * 0.07}s">${c}</span>`).join("");
+  l.classList.remove("gone"); l.hidden = false;
+  l.querySelectorAll(".eye path, .eye circle").forEach((e) => { e.style.animation = "none"; void e.getBoundingClientRect(); e.style.animation = ""; });
+  setTimeout(() => { l.classList.add("gone"); setTimeout(() => { l.hidden = true; }, 750); }, reduceMotion ? 200 : 2100);
+}
+$("replay").addEventListener("click", () => { openInfo(false); launch(); });
+{
+  let seen = false;
+  try { seen = sessionStorage.getItem("argus-launched") === "1"; sessionStorage.setItem("argus-launched", "1"); } catch (e) { /* storage blocked */ }
+  if (!seen && !/[?&]launched=1/.test(location.search)) launch();
+}
+
+/* ---------- start ---------- */
+addMessage("system", "System", 'Online. Say "Hey Argus" or type a question. Say "read this" to read small text at full resolution.');
+languageState({ language: state.language });
 applyCamera(state.camera, false);
+renderMode(false);
 connect();
 frameLoop();
-drawFeed();
+drawFeeds();
 </script>
 </body>
 </html>
