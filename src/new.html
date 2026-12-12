@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ARGUS</title>
 <style>
-/* ARGUS dashboard, 2026-12-12 showcase build.
+/* ARGUS dashboard, 2026-12-13 showcase build 2.
    Look: a Swiss poster (strict 12-column grid, one family, paper and ink) where only one thing moves freely:
    ARGUS's voice, the orange blob in the middle. It bounces with your voice (the PC microphone's level comes
    from the server) and ripples while ARGUS talks. Everything else (numbers, timings, the full conversation,
@@ -328,7 +328,7 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
         <dt>Microphone</dt><dd id="micRow">--</dd>
         <dt>Model</dt><dd id="modelRow">--</dd>
         <dt>Server</dt><dd id="buildRow">--</dd>
-        <dt>Dashboard</dt><dd>2026-12-12 showcase build</dd>
+        <dt>Dashboard</dt><dd>2026-12-13 showcase build 2</dd>
       </dl>
       <div class="dsec">Last reply <span id="latMeta" style="text-transform:none;letter-spacing:0;font-weight:500"></span></div>
       <div class="stages">
@@ -387,7 +387,7 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
 "use strict";
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const DASHBOARD_BUILD = "2026-12-12 showcase build";
+const DASHBOARD_BUILD = "2026-12-13 showcase build 2";
 
 // Background frames go to this PC's own server at full size, so a spoken "read this" has a sharp frame.
 const LIVE_FRAME = { everyMs: 1000, maxPx: 1920, quality: 0.85 };
@@ -798,9 +798,9 @@ addEventListener("keydown", (e) => {
 const MODE_TEXT = {
   assistive: ["Guide", "Walking guidance is on. ARGUS tells you what is ahead, who is coming and which way is free. Ask anything while you walk."],
   assist: ["Assist", "Walking guidance is off. Ask about anything in front of you, or say “guide me”."],
-  live: ["Live", "Ask anything about what the camera sees: a label, a sign, a colour, a person."],
+  live: ["Live", "Ask anything about what the camera sees. It also reads text, money and medicine labels, and counts people and fingers."],
   slt: ["Sign", "Sign in front of the camera. ARGUS shows and speaks the sentence."],
-  screen: ["Screen", "ARGUS reads and explains what is on this PC's screen."],
+  screen: ["Screen", "ARGUS reads and explains what you have open on this PC's screen: a video, a page, a picture."],
 };
 function renderMode(animate) {
   const key = state.mode === "assistive" && !state.guide ? "assist" : state.mode;

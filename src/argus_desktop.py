@@ -154,8 +154,9 @@ html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--
 .steps span{display:block;color:var(--g1)}
 .steps .bar{height:3px;background:var(--g2);margin-top:6px}
 .steps .bar i{display:block;height:100%;width:0;background:var(--ink);transition:width .4s linear}
-.pct{position:absolute;left:var(--pad);bottom:24px;font:800 clamp(40px,6vw,88px)/1 "Inter Display",Inter,sans-serif;letter-spacing:-.04em}
-.pct small{font:500 14px/1 Inter,"Segoe UI",sans-serif;color:var(--g1);letter-spacing:0;margin-left:12px}
+.pct{position:absolute;left:var(--pad);bottom:24px;display:flex;align-items:flex-end;font:800 clamp(40px,6vw,88px)/1 "Inter Display",Inter,sans-serif;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.pct .sign{font-size:.36em;line-height:1;margin:0 0 .16em .1em;letter-spacing:0}
+.pct small{font:500 14px/1 Inter,"Segoe UI",sans-serif;color:var(--g1);letter-spacing:0;margin:0 0 .5em 14px}
 .line{position:absolute;right:var(--pad);bottom:30px;width:min(48vw,640px);text-align:right;color:var(--g1);font-size:12px;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .err{display:none;grid-column:6/13;align-self:end;border-top:3px solid var(--warn);padding-top:12px}
@@ -176,7 +177,7 @@ html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--
   <ol class="steps" id="steps"></ol>
   <div class="err" id="err"><h2>ARGUS could not start</h2><pre id="errText"></pre></div>
 </div>
-<div class="pct" id="pct">0<small id="pctNote">starting</small></div>
+<div class="pct" id="pct" role="progressbar" aria-valuemin="1" aria-valuemax="100" aria-valuenow="1"><span id="pctNum">1</span><span class="sign">%</span><small id="pctNote">loading</small></div>
 <div class="line" id="line"></div>
 <div class="wipe"></div>
 <script>
@@ -188,7 +189,7 @@ var STEPS = [
   ["Voice", "Bangla male voice, offline", ["[TTS]", "[LANGUAGE]"]],
   ["Warm-up", "so the first answer is quick", ["Warming up", "Warm-up done", "ARGUS server", "PC wake word"]]
 ];
-var step = 0, stepAt = performance.now(), finished = false, failed = false, shown = 0;
+var step = 0, stepAt = performance.now(), finished = false, failed = false, shown = 1;
 document.getElementById("grid").innerHTML = Array.from({length: 12}, function (_, i) { return '<i style="animation-delay:' + i * 40 + 'ms"></i>'; }).join("");
 document.getElementById("word").innerHTML = "argus".split("").map(function (c, i) { return '<span style="animation-delay:' + (1.2 + i * .08) + 's">' + c + "</span>"; }).join("");
 document.getElementById("steps").innerHTML = STEPS.map(function (s) { return "<li><b>" + s[0] + "</b><span>" + s[1] + '</span><div class="bar"><i></i></div></li>'; }).join("");
@@ -219,10 +220,12 @@ function tick(now) {
     li.querySelector("i").style.width = (f * 100) + "%";
   });
   if (!failed) {
-    var target = Math.floor(p * 100);
+    // 1 to 100 %: at 100 the app opens
+    var target = Math.max(1, Math.floor(p * 100));
     shown = Math.max(shown, Math.min(target, shown + 2));
-    document.getElementById("pct").firstChild.nodeValue = shown;
-    document.getElementById("pctNote").textContent = shown >= 100 ? "ready" : "starting";
+    document.getElementById("pctNum").textContent = shown;
+    document.getElementById("pct").setAttribute("aria-valuenow", shown);
+    document.getElementById("pctNote").textContent = shown >= 100 ? "ready" : "loading";
   }
   requestAnimationFrame(tick);
 }
@@ -275,7 +278,11 @@ class SplashTee:
         self._buf = ""
 
     def write(self, text):
-        self.stream.write(text)
+        try:
+            self.stream.write(text)
+        except UnicodeEncodeError:  # a console that can't show Bangla: never let a print stop ARGUS
+            enc = getattr(self.stream, "encoding", None) or "ascii"
+            self.stream.write(text.encode(enc, "backslashreplace").decode(enc, "replace"))
         if self.active:
             self._buf += text
             while "\n" in self._buf:
@@ -416,6 +423,11 @@ def main():
     parser.add_argument("--browser", action="store_true", help="open in the default browser instead of a window")
     parser.add_argument("--debug", action="store_true", help="enable WebView developer tools")
     args = parser.parse_args()
+    for stream in (sys.stdout, sys.stderr):  # Bangla in the console must never raise (see SplashTee.write)
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
     if configure_installed_app():
         print(f"[SYSTEM] Installed app, using bundled models in {os.environ['ARGUS_HOME']}")
 
