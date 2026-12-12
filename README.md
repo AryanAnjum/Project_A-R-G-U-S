@@ -26,6 +26,13 @@ Developed and measured on an RTX 5060 Ti (16 GB) under Windows.
 | **Assistive** | Camera | Acts as the eyes of a blind user: walking guidance with directions and distances, fast obstacle warnings, "where is the door?" finding at home, a hands-free **Guide** mode, medicine label reader (name, strength, dose, expiry), hazard beep, Bangladeshi Taka reader |
 | **Sign** | Camera | Translates continuous sign language into text and speech. German Sign Language (DGS) and Bangla Sign Language (BdSL) |
 
+**Questions about what you see (Screen, Live and Assistive).** Every question is answered from a picture taken
+when you ask it (the screen as it is now, at up to 1280 px), and the model looks again instead of repeating an
+earlier answer. Ask what it is (*"what am I watching?"*), how many (*"how many cats?"*), or ask it to explain
+(*"what is Ramayana?"*, *"what breed is this cat?"*, *"analyse this chart"*): after saying what is visible it
+explains from what the fine-tuned model knows. *"How many fingers?"* is counted from the hand's joints
+(MediaPipe hand landmarks, both hands), not guessed. The app's Info shows which model answers.
+
 **OCR on demand.** Everyday questions use a 1024 px image so they answer quickly. When you
 turn on the **OCR** button, or ask something like *"read this"*, *"what does it say"*,
 *"read the label"* or *"how much money is this"*, that one question is answered from a full
@@ -62,7 +69,12 @@ flowchart LR
 
 - **Vision-language:** `Qwen/Qwen2-VL-2B-Instruct` in bf16 plus the ARGUS phased LoRA fine-tune
   (`argus_phased_adapters/part_5_adapter`, trained in five phases on a 500 GB LLaVA-OneVision
-  subset with `train500.py`). The adapter is merged into the backbone at start-up.
+  subset with `train500.py`). The adapter is merged into the backbone at start-up, so every answer in every
+  mode comes from the fine-tuned model; the server stops with an error if the adapter folder is missing. The
+  start-up log says `Every answer comes from: Qwen2-VL-2B-Instruct + ARGUS fine-tune (part_5_adapter)`, and
+  the app shows the same line under Info, Model.
+- **Hands:** MediaPipe's hand landmarker (`models/hand_landmarker.task`, downloaded once, 8 MB) counts
+  raised fingers.
 - **Speech-to-text:** faster-whisper `small.en` on the GPU.
 - **Voice:** Bangla: one adult male voice, Coqui TTS's `bn/custom/vits-male` (Mobassir Hossen, Apache 2.0)
   converted to ONNX (`models/voice/bn_male`, run by onnxruntime on the processor, no internet). English and
@@ -497,6 +509,8 @@ uses ARGUS's Bangla voice (`models/voice/bn_male`).
 | `ARGUS_ADAPTER_PATH` | `argus_phased_adapters/part_5_adapter` | LoRA fine-tune folder |
 | `ARGUS_MAX_IMAGE_PX` | `1024` | Longest image side for normal questions |
 | `ARGUS_OCR_MAX_PX` | `1920` | Longest image side for OCR questions |
+| `ARGUS_SCREEN_IMAGE_PX` | `1280` | Longest image side for Screen mode questions (small text on a monitor) |
+| `ARGUS_HAND_MODEL` | `models/hand_landmarker.task` | MediaPipe hand model for finger counting (downloaded on first use) |
 | `ARGUS_PAUSE_THRESHOLD` | `1.0` | Seconds of silence that end a spoken question. Lower answers sooner but can cut you off mid-sentence |
 | `ARGUS_MAX_NEW_TOKENS` | `384` | Longest reply (`ARGUS_OCR_MAX_NEW_TOKENS` = 448 for reading) |
 | `ARGUS_TTS_RATE` / `ARGUS_ASSIST_TTS_RATE` | `+0%` / `+10%` | Voice speed (Live and Screen / Assistive answers), e.g. `-10%` slower, `+10%` faster |
@@ -542,7 +556,12 @@ uses ARGUS's Bangla voice (`models/voice/bn_male`).
 
 ## Voice commands (PC mic)
 
-- *"Hey Argus"*, optionally followed by a question, wakes it up.
+- *"Hey Argus"*, optionally followed by a question, wakes it up. Said again while awake it answers
+  *"Yes, I'm listening."* The **Wake ARGUS** button under the blob (or the Space key) does the same without
+  a voice, for a loud hall or a visitor ARGUS doesn't hear; pressed again (**Sleep**) it goes back to sleep.
+- *"Go to live"*, *"go to screen"*, *"use blind"* switch mode; *"guide me"*, *"help me"* or *"go to guide"*
+  start walking guidance; *"now talk in Bangla"* / *"talk in English"* switch the language. An "uh" or "so"
+  before the command is fine, and so is *"Hey Argus"* in front.
 - *"Read this"*, *"what does it say"* and *"how much money is this"* answer from the full-resolution image.
 - *"Guide me"* (or *"help me walk"*) turns on walking guidance in Assistive mode: every few seconds it says
   what matters for your next steps, and stays quiet while the path is clear. *"Stop guiding"* or

@@ -58,6 +58,7 @@ from transformers import (AutoProcessor, Qwen2VLForConditionalGeneration, Stoppi
 
 import argus_cameras
 import argus_connect
+import argus_hands
 import argus_language
 import argus_mic
 import argus_obstacles
@@ -101,6 +102,9 @@ MERGE_ADAPTER = os.getenv("ARGUS_MERGE_ADAPTER", "1") == "1"
 # text stays readable; everyday questions use a smaller image to answer faster.
 MAX_IMAGE_PX = int(os.getenv("ARGUS_MAX_IMAGE_PX", "1024"))
 OCR_MAX_PX = int(os.getenv("ARGUS_OCR_MAX_PX", "1920"))
+# Screen questions see a little more of the screen than camera questions: titles, captions and small
+# thumbnails are part of the answer.
+SCREEN_IMAGE_PX = int(os.getenv("ARGUS_SCREEN_IMAGE_PX", "1280"))
 # Reply length budget. Answers are streamed and spoken sentence by sentence, so a bigger budget
 # doesn't delay the first words, it only lets a full answer finish instead of being cut short.
 MAX_NEW_TOKENS = int(os.getenv("ARGUS_MAX_NEW_TOKENS", "384"))
@@ -475,10 +479,13 @@ if not os.path.isfile(os.path.join(ADAPTER_PATH, "adapter_config.json")):
         "Set ARGUS_ADAPTER_PATH to your argus_phased_adapters/part_X_adapter folder.")
 
 print(f"[SYSTEM] Loading A.R.G.U.S. fine-tuned adapter from {ADAPTER_PATH}...")
+# Shown in the app's Info: every answer (Screen, Live, Guide, colours of cars) comes from this one model.
+MODEL_LABEL = f"{BASE_MODEL_ID.split('/')[-1]} + ARGUS fine-tune ({os.path.basename(ADAPTER_PATH)})"
 vlm = PeftModel.from_pretrained(base_model, ADAPTER_PATH, adapter_name="argus_general")
 if MERGE_ADAPTER:
     vlm = vlm.merge_and_unload()  # no per-layer adapter overhead at inference, no extra VRAM
     print("[SYSTEM] Adapter merged into backbone.")
+print(f"[SYSTEM] Every answer comes from: {MODEL_LABEL}")
 vlm.eval()
 vlm_lock = threading.Lock()  # the assistant and the SLT English translation share the model
 
@@ -527,6 +534,7 @@ except Exception as exc:
           "Install mediapipe and sentencepiece in this environment to enable it.")
 
 argus_tts.warm_up("en")
+argus_hands.warm_up()  # finger counting ("how many fingers?"), loaded in the background
 argus_tts.on_problem = lambda message: log_event("VOICE", message)
 if argus_language.DEFAULT_LANGUAGE == "bn":
     argus_language.translator.ensure_loading()
@@ -629,8 +637,15 @@ def recent_context(origin):
     items = items[-2 * CONTEXT_TURNS:]
     if not items:
         return ""
-    lines = [f'- {"Question" if r == "user" else "Your answer"}: "{t}"' for r, t in items]
+    # (only the first sentence of each answer: the small model copies whole earlier answers)
+    lines = [f'- {"Question" if r == "user" else "Your answer"}: "{t if r == "user" else _first_sentence(t)}"'
+             for r, t in items]
     return CONTEXT_RULE + "\n" + "\n".join(lines) + "\n"
+
+
+def _first_sentence(text):
+    m = re.match(r"(.+?[.!?])(?:\s|$)", text or "")
+    return (m.group(1) if m else text or "")[:160]
 
 
 def forget_conversation(origin=None):
@@ -1124,17 +1139,36 @@ def is_bare_wake(text):
 
 
 def wake_heard_again(pcm, text=""):
-    """A bare "Hey Argus" heard once more, without Whisper's "Hey Argus." hint: True when it still sounds like
-    Argus (said by someone), False for noise that the hint turned into the wake word."""
+    """A bare "Hey Argus" heard once more, without Whisper's "Hey Argus." hint: True when someone said something
+    like it, False for noise that the hint turned into the wake word.
+
+    Without the hint Whisper often spells a real "Hey Argus" another way ("Hey, are those?", "Hey August",
+    "Hey, I guess"), so a short phrase that starts like a greeting, or sounds close to "hey argus", counts.
+    Noise (a cough, a chair) comes back empty, and other people's talk comes back as other words."""
     again, _ = audio_model.transcribe(
         pcm.astype(np.float32) / 32768.0, beam_size=2, best_of=1, language="en", vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 250}, condition_on_previous_text=False,
         temperature=0.0, no_speech_threshold=0.6)
-    check = " ".join(seg.text.strip() for seg in again if seg.no_speech_prob <= 0.5).strip()
-    if detect_wake_call(check)[0]:
+    check = " ".join(seg.text.strip() for seg in again if seg.no_speech_prob <= 0.6).strip()
+    if sounds_like_wake(check):
         return True
     print(f"[VOICE] Dropped {text!r}: heard without the hint it was {check!r}, not Hey Argus (no one said it)")
     return False
+
+
+_GREETINGS = {"hey", "hi", "hay", "he", "hello", "ok", "okay", "a", "eh", "ay", "hei", "hej"}
+
+
+def sounds_like_wake(text):
+    """'Hey, are those?' / 'Hey August' / 'argus' -> True; '' / 'Thank you.' / 'I'm going to the shop' -> False."""
+    if detect_wake_call(text)[0]:
+        return True
+    words = normalize_command_text(text).split()
+    if not words or len(words) > 4 or is_hallucination(text):
+        return False
+    if words[0] in _GREETINGS and len(words) >= 2:
+        return True
+    return SequenceMatcher(None, " ".join(words), "hey argus").ratio() >= 0.6
 
 
 def is_hallucination(text):
@@ -1142,7 +1176,8 @@ def is_hallucination(text):
     return clean in WHISPER_HALLUCINATIONS or len(clean) < 2
 
 
-ARGUS_PHONETIC_VARIANTS = r"argus|argas|argos|august|aragus|argis|arkus|ar\s+gus|our\s+guess|are\s+guess|artis"
+ARGUS_PHONETIC_VARIANTS = (r"argus|argas|argos|august|aragus|argis|arkus|arcus|argust|arguss|ergus|orgus|"
+                           r"ar\s+gus|are\s+gus|our\s+gus|our\s+guess|are\s+guess|artis")
 WAKE_PREFIXES = r"hey|hi|hello|ok|okay|yo"
 STOP_PHRASES = {"stop", "stop it", "stop stop", "no stop", "wait", "argus stop", "ok stop", "okay stop", "stop talking", "stop speaking", "be quiet", "quiet", "shut up",
                 "cancel", "hold on", "pause", "enough", "thats enough", "please stop", "okay thats enough",
@@ -1196,11 +1231,20 @@ def is_sleep_command(text):
     return bool(re.fullmatch(pattern, clean))
 
 
+# Sounds people put before the wake word ("uh, hey Argus", "hey hey Argus", "so Argus").
+WAKE_FILLERS = r"uh|um|ah|oh|so|and|well|hey|hi|hello|ok|okay|yo|hay|please"
+
+
 def detect_wake_call(text):
     clean = normalize_command_text(text)
     if not clean:
         return False, ""
-    match = re.match(rf"^(?:(?:{WAKE_PREFIXES})\s+)?(?:{ARGUS_PHONETIC_VARIANTS})(?:\s+|$)(.*)$", clean)
+    match = re.match(rf"^(?:(?:{WAKE_FILLERS})\s+){{0,2}}(?:{ARGUS_PHONETIC_VARIANTS})(?:\s+|$)(.*)$", clean)
+    if match:
+        return True, " ".join(match.group(1).split())
+    # In a crowd the phrase often starts with someone else's words: "hey Argus" later on in it still counts
+    # (only the clear form, so talk about "August" nearby doesn't wake ARGUS).
+    match = re.search(r"\b(?:hey|hi|hello|ok|okay)\s+argus\b(.*)$", clean)
     if match:
         return True, " ".join(match.group(1).split())
     # Any other spelling that sounds like "Argus" (agus, augus, arigus, agas), also in Bangla letters
@@ -1225,7 +1269,8 @@ def is_own_echo(heard, window_s=30.0):
     latin = [argus_language.to_latin(w) for w in words]
     said_latin = {argus_language.to_latin(w) for w in said}
     if any(w in QUESTION_WORDS and w not in said for w in words) or \
-            any(w in QUESTION_WORDS and w not in said_latin for w in latin if w):
+            any(w in QUESTION_WORDS and w not in said_latin for w in latin if w) or \
+            any(w in COMMAND_WORDS and w not in said for w in words):
         return False
     if any(SequenceMatcher(None, clean, r).ratio() >= 0.6 for r in recent):
         return True
@@ -1286,6 +1331,10 @@ _QUESTION_EN = ("what", "where", "which", "who", "whom", "whose", "why", "how", 
 QUESTION_WORDS = ({w for p in _QUESTION_BN for w in argus_language.normalize_bn(p).split()}
                   | {argus_language.to_latin(w) for p in _QUESTION_BN for w in argus_language.normalize_bn(p).split()}
                   | set(_QUESTION_EN))
+# A command word ARGUS didn't just say means it was you: "Okay, go to live mode" right after ARGUS said "Live mode."
+# is the same letters for two thirds, and a test's mode switch was dropped as ARGUS's own voice.
+COMMAND_WORDS = {"go", "switch", "change", "use", "open", "turn", "take", "put", "move", "enter", "talk", "speak",
+                 "help", "guide", "wake"}
 # Asking without a question word: "describe this", "read this", "বলো তো", "খুঁজে দাও".
 _ASK_BN = ("বলো", "বলুন", "বলেন", "বল", "দেখো", "দেখাও", "দেখান", "খুঁজে", "খোঁজো", "খুঁজুন", "পড়ো", "পড়ুন", "পড়",
            "নিয়ে", "চলো", "বর্ণনা")
@@ -1411,9 +1460,11 @@ CROSSING_PATTERN = re.compile(
     r"\b(cross|crossing|road|roads|street|traffic|zebra|signal|traffic light|car|cars|vehicle|vehicles|bus|"
     r"truck|rickshaw|cng|motorbike|motorcycle|bike|lane)\b")
 GUIDE_START_PATTERN = re.compile(
-    r"^(?:(?:hey|ok|okay)\s+)?(?:argus\s+)?(?:please\s+)?(?:start\s+)?(?:guide me|guide|guiding|guidance|"
-    r"guide mode|help me walk|walk with me|navigate|navigation|start walking|i want to walk|"
-    r"lets walk|let us walk|guide me please|show me the way|show me the path)(?:\s+(?:please|now|argus))*$")
+    r"^(?:(?:hey|ok|okay)\s+)?(?:argus\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?"
+    r"(?:(?:start|go to|switch to|change to|turn on|use|open)\s+(?:the\s+)?)?(?:guide me|guide|guiding|guidance|"
+    r"guide mode|guidance mode|navigation mode|help me walk|walk with me|navigate|navigation|start walking|"
+    r"i want to walk|lets walk|let us walk|guide me please|show me the way|show me the path|help me|"
+    r"help me please|i need help walking)(?:\s+(?:please|now|argus))*$")
 GUIDE_STOP_PATTERN = re.compile(
     r"^(?:(?:hey|ok|okay)\s+)?(?:argus\s+)?(?:please\s+)?(?:stop|end|cancel|turn off|exit)\s+"
     r"(?:guiding|guide|guidance|navigation|navigating|walking mode|guide mode)(?:\s+me)?(?:\s+please)?$"
@@ -1465,7 +1516,7 @@ SIGN_LANG_WORDS = {"bn": r"\b(bangla|bengali|bangladeshi)\b", "de": r"\b(german|
 def parse_mode_command(text):
     """'Argus switch to assistive and turn on guide mode' -> ("assistive", {"guide": True}).
     Returns (None, {}) when the text is not a mode command."""
-    clean = normalize_command_text(text)
+    clean = command_text(text)
     m = MODE_COMMAND.match(clean)
     if not m:
         return None, {}
@@ -1523,9 +1574,9 @@ def apply_mode_command(mode, opts, origin="pc", requester=None, client=None):
 
 def parse_language_command(text):
     """'Argus, speak Bengali' / 'switch language to English' -> "bn" / "en", else None."""
-    clean = normalize_command_text(text)
+    clean = command_text(text)
     clean = re.sub(rf"^(?:(?:hey|ok|okay)\s+)?(?:{ARGUS_PHONETIC_VARIANTS})\s+", "", clean)
-    return argus_language.parse_language_command(clean)
+    return argus_language.parse_language_command(LEADING_FILLERS.sub("", clean))
 
 
 FOUND_PATTERN = re.compile(r"^(?:(?:hey|ok|okay|yes)\s+)?(?:argus\s+)?(?:i\s+)?(?:found it|got it|have it|"
@@ -1540,12 +1591,22 @@ def is_found(text):
     return finding and bool(FOUND_PATTERN.match(normalize_command_text(text)))
 
 
+# "Help me" starts guidance only once ARGUS is awake: in a crowd someone nearby says it all the time.
+HELP_ONLY = re.compile(r"^(?:please\s+)?help me(?:\s+please)?$")
+LEADING_FILLERS = re.compile(r"^(?:(?:uh+|um+|uhm|ah+|er+|erm|hmm+|mm+|so|well|and|okay|ok)\s+)+")
+
+
+def command_text(text):
+    """normalize_command_text without the "uh" / "so" / "okay" in front: "Hey Argus, uh, go to live" is a command."""
+    return LEADING_FILLERS.sub("", normalize_command_text(text))
+
+
 def is_guide_start(text):
-    return bool(GUIDE_START_PATTERN.match(normalize_command_text(text)))
+    return bool(GUIDE_START_PATTERN.match(command_text(text)))
 
 
 def is_guide_stop(text):
-    return bool(GUIDE_STOP_PATTERN.match(normalize_command_text(text)))
+    return bool(GUIDE_STOP_PATTERN.match(command_text(text)))
 
 
 def detect_ocr_intent(text):
@@ -1660,6 +1721,147 @@ GROUNDING_RULES = ("The image attached to this message is the only visual eviden
 CONTEXT_RULE = ("Earlier in this conversation (only so you know what 'it' or 'that' refers to; describe only "
                 "what is visible now, and answer the new question directly to the user as 'you'):")
 
+# Screen, Live and conversational questions: the picture is new for every question, and the model may add what it
+# knows. "What is Ramayana?" about a video on screen was answered by reading the title only, because the rule
+# above allowed nothing that wasn't printed in the picture.
+SEEN_NOW_RULES = {
+    "screen": ("The image attached to this message is a new screenshot of the user's screen, taken as they asked. "
+               "It may show something different from earlier answers, so look at it again."),
+    "live": ("The image attached to this message is what the camera sees right now. It may show something "
+             "different from earlier answers, so look at it again."),
+}
+KNOWLEDGE_RULE = ("Say only what is actually visible in this image about what is there. When the user asks what "
+                  "something is, who someone is, where it comes from, or asks you to explain, tell them about or "
+                  "analyse something, also use your own general knowledge: first say what you see, then explain. "
+                  "If you are not sure of a fact, say so.")
+
+
+# What kind of answer a question wants. The ARGUS fine-tune learned from VQA sets (VQAv2, GQA, TextVQA, ChartQA,
+# DocVQA, CLEVR ...) whose answers are one word, so asked plainly it answers "Video", "Shorts" or "6" (a test of
+# Screen and Live mode). Each question now ends with how to answer it, the way the long answers in its training
+# data were asked for, and an answer that should explain may not stop after a word or two.
+COUNT_Q = re.compile(r"\bhow many\b|\bcount (?:the|how)\b|\bnumber of\b")
+EXPLAIN_Q = re.compile(
+    r"\b(?:explain|explanation|analy[sz]e|analysis|tell me (?:more )?about|tell me more|more about|in detail|"
+    r"details?|summari[sz]e|summary|history|story|meaning|why|who (?:is|are|was|were)|how (?:does|do|did|is) |"
+    r"where (?:is|are|do|does) (?:it|they|this|these|that|those|he|she) (?:from|come from)|where .* from$|"
+    r"(?:what|which) (?:breed|country|movie|film|game|show|series|team|brand|model|actor|song|anime|cartoon|"
+    r"language|place|city|species)|"
+    r"what (?:is|are|was|were) (?:a |an |the )?(?!this\b|that\b|these\b|those\b|it\b|they\b|on\b|in\b|there\b|"
+    r"happening\b|going\b|written\b|the colou?r\b|he\b|she\b|i\b|you\b)[a-z]{3,})")
+DESCRIBE_Q = re.compile(
+    r"\b(?:what am i (?:watching|seeing|looking at|doing|holding|wearing|showing)|what (?:is|s) (?:on|in) "
+    r"(?:my |the |this )?(?:screen|video|picture|image|page|tab|window|monitor)|what (?:is|s) (?:this|that)"
+    r"(?: video| page| picture| image)?(?: about)?$|what do you see|what can you see|describe|"
+    r"what (?:is|s) (?:happening|going on)|what (?:kind|type) of (?:video|page|website|picture|image)|"
+    r"whats this|whats that|what video|which video|what (?:am i|are we) on)\b")
+YESNO_Q = re.compile(r"^(?:(?:hey )?argus )?(?:is|are|am|do|does|did|can|could|was|were|has|have|will|should|"
+                     r"would)\b")
+
+ANSWER_STYLE = {
+    "count": ("Answer in one complete sentence that gives the number and says what you counted, "
+              "for example: There are three cats on the sofa."),
+    "yesno": "Start with yes or no, then add one complete sentence about what you see.",
+    "describe": ("Answer in two to four complete sentences: first say what it is, then the most important "
+                 "details you see."),
+    "explain": ("Answer in four to six complete sentences. First say in one sentence what you see, then explain "
+                "it with your own general knowledge: what it is, its background, where it comes from or why it "
+                "matters."),
+    "other": "Answer in one to three complete sentences.",
+}
+# Tokens the answer may not stop before (about 0.75 words each): a one-word "Video" can't be the whole answer.
+ANSWER_MIN_TOKENS = {"count": 0, "yesno": 0, "describe": 18, "explain": 40, "other": 8}
+# The prompts that get the answer style above (the blind-user walking, crossing and medicine prompts keep
+# their own fixed spoken layout, and money is one sentence).
+STYLED_PROMPTS = {"screen", "live", "general"}
+
+
+def answer_kind(text):
+    clean = normalize_command_text(text or "")
+    if COUNT_Q.search(clean):
+        return "count"
+    if EXPLAIN_Q.search(clean):
+        return "explain"
+    if DESCRIBE_Q.search(clean):
+        return "describe"
+    if YESNO_Q.match(clean):
+        return "yesno"
+    return "other"
+
+
+# The start of the answer for the most common questions, written for the model: it then finishes a sentence
+# instead of answering with one word. (The words count as part of the answer and are spoken.)
+ANSWER_STARTS = [
+    (re.compile(r"\bwhat am i watching\b"), "You are watching"),
+    (re.compile(r"\bwhat am i (?:seeing|looking at)\b"), "You are looking at"),
+    (re.compile(r"\bwhat (?:is|s) on (?:my |the |this )?(?:screen|monitor|page)\b"), "Your screen shows"),
+    (re.compile(r"\b(?:what (?:is|s) (?:this|the) video(?: about)?|tell me about (?:this|the) video|"
+                r"what (?:is|s) happening in (?:this|the) video)\b"), "This video"),
+    (re.compile(r"^(?:(?:hey )?argus )?how many\b"), "There"),
+]
+
+
+def answer_start(text, kind):
+    if kind not in ("describe", "explain", "count"):
+        return ""
+    clean = normalize_command_text(text or "")
+    return next((start for pattern, start in ANSWER_STARTS if pattern.search(clean)), "")
+
+
+# Earlier exchanges only help a follow-up that points back ("what breed is it?", "tell me more"). A fresh
+# "what am I watching?" saw the earlier answer and repeated it: "a man holding a baby" for every new video.
+REFERS_BACK = re.compile(r"\b(?:it|its|that|those|them|they|their|he|him|his|she|her|this one|that one|"
+                         r"the same|again|else|also|too|more|another|other one|which one|the first|the second)\b")
+
+
+def wants_context(text):
+    clean = normalize_command_text(text or "")
+    return bool(REFERS_BACK.search(clean)) and not DESCRIBE_Q.search(clean)
+
+
+# The fine-tune sometimes loops on a list ("Blue, white, red, black, yellow, ... blue, white" for the colours of a
+# painting) or repeats one sentence. The answer is stopped once that starts and tidied before it is spoken.
+_LOOP_SKIP = {"the", "a", "an", "and", "of", "is", "are", "in", "on", "to", "with", "it", "you", "your", "this",
+              "that", "there", "its", "at", "for", "as", "be", "or"}
+
+
+def answer_looping(text):
+    words = re.findall(r"[a-z']+", text.lower())
+    if len(words) < 14:
+        return False
+    tail = [w for w in words[-24:] if w not in _LOOP_SKIP]
+    if tail and max(tail.count(w) for w in set(tail)) >= 4:
+        return True
+    last = re.split(r"[.!?]\s", text)[-1]
+    return last.count(",") >= 9
+
+
+def tidy_answer(text):
+    """Repeated sentences dropped, a long list cut to its first six different items, a cut-off ending removed."""
+    sentences = argus_language.split_sentences(text) if text else []
+    seen, out = set(), []
+    for sentence in sentences:
+        key = normalize_command_text(sentence)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        parts = [p.strip() for p in sentence.rstrip(".!?").split(",")]
+        if len(parts) >= 6:
+            items = []
+            for p in parts:
+                if p and p.lower() not in (i.lower() for i in items):
+                    items.append(p)
+            items = items[:6]
+            sentence = (", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else items[0]) + "."
+        out.append(sentence)
+    if len(out) > 1 and not re.search(r"[.!?।][\"')\]]*$", out[-1]):
+        out = out[:-1]  # the last sentence was cut off when the loop was stopped
+    tidy = " ".join(out).strip()
+    if tidy and not re.search(r"[.!?।][\"')\]]*$", tidy):
+        tidy += "."
+    return tidy
+
+
 GROUNDING_RULES_TWO = ("The two images attached to this message are the only visual evidence: an earlier one and "
                        "the current one. Do not rely on earlier messages. Answer using only what is actually "
                        "visible; if the view is unclear, say so plainly.")
@@ -1771,6 +1973,35 @@ def camera_choice(req):
     return ws_manager.pc_camera
 
 
+# The newest screen picture. DXCam hands out a picture only when the screen has changed since the last one it
+# gave, and the dashboard's preview takes those too: a question about a still screen could wait for the next
+# change. The preview's last picture is that same still screen.
+_screen_latest = {"frame": None, "at": 0.0}
+
+
+def screen_now(wait_s=0.5):
+    box = {}
+
+    def grab():
+        try:
+            box["frame"] = screen_camera.get_latest_frame()
+        except Exception as exc:
+            box["error"] = exc
+
+    worker = threading.Thread(target=grab, name="screen-grab", daemon=True)
+    worker.start()
+    worker.join(wait_s)
+    frame = box.get("frame")
+    if frame is not None:
+        _screen_latest.update(frame=frame, at=time.time())
+        return frame.copy()
+    if _screen_latest["frame"] is not None:
+        return _screen_latest["frame"].copy()  # the screen hasn't changed since this picture
+    worker.join(2.0)  # no picture yet at all: give the capture a moment
+    frame = box.get("frame")
+    return frame.copy() if frame is not None else None
+
+
 def pick_frame(req):
     _picked.ts = time.time()  # the screen, or a photo sent with the question: taken now
     if req.image is not None:
@@ -1780,11 +2011,7 @@ def pick_frame(req):
             # The phone's Screen mode looks at the phone's own screen, never at a camera. While sharing is
             # on, an unchanged screen sends no new pictures, so the last one stays valid.
             return fresh_frame("phone_screen", None if phone_screen_shared() else FRAME_MAX_AGE_S), "phone_screen"
-        frame = screen_camera.get_latest_frame()
-        if frame is None:
-            time.sleep(0.05)
-            frame = screen_camera.get_latest_frame()
-        return frame, "screen"
+        return screen_now(), "screen"
     source = camera_choice(req)
     if source is None:
         return latest_camera_frame(req.origin)
@@ -1935,6 +2162,7 @@ def _process_prompt(req: PromptRequest):
     elif gives_way(req):
         return
     queue_ms = int((time.time() - req.t0) * 1000)
+    asked_text = req.text  # as asked, before a Bangla question is put into English
     bangla = not req.guide and argus_language.has_bengali(req.text)
     bangla_far = argus_language.bangla_distance(req.text) if bangla else None
     bangla_target = argus_language.bangla_find(req.text) if bangla and req.mode == "assistive" else None
@@ -1995,6 +2223,15 @@ def _process_prompt(req: PromptRequest):
             frame, warned_note = memo
             log_event("ROUTER", f"Question about what ARGUS warned about: using that warning's picture. {warned_note}")
 
+    # "How many fingers?": counted from the hand's joints (MediaPipe), not guessed by the model (a test held up
+    # four fingers and heard "6, 7, 6"; ten fingers were "7").
+    if req.mode in ("assistive", "live") and not req.guide and not req.find and source in CAMERA_SOURCES \
+            and argus_hands.is_finger_question(asked_text, req.text):
+        answer = argus_hands.finger_answer(frame)
+        if answer:
+            log_event("ROUTER", "Fingers counted from the hand's joints.")
+            quick_reply(req, answer, "fingers")
+            return
     # "How many people are in front of me?": the detector counts them at once (and, while guiding, says what
     # most of them are doing), instead of a model look of 3 to 5 seconds while the guidance goes on.
     if req.mode in ("assistive", "live") and not req.guide and not req.find and source in CAMERA_SOURCES \
@@ -2052,7 +2289,8 @@ def _process_prompt(req: PromptRequest):
     # a question while guiding: the guidance look's picture size (a walk test's 1024 px question on an 8 GB
     # card next to the depth model and the detector filled the card and no word came for half a minute)
     asked_guiding = not req.guide and guide["on"]
-    max_px = OCR_MAX_PX if ocr else GUIDE_LOOK_PX if (req.guide or asked_guiding) else MAX_IMAGE_PX
+    max_px = OCR_MAX_PX if ocr else GUIDE_LOOK_PX if (req.guide or asked_guiding) else \
+        SCREEN_IMAGE_PX if source in ("screen", "phone_screen") else MAX_IMAGE_PX
     system_prompt = SYSTEM_PROMPTS[prompt_key].replace("{today}", time.strftime("%d %B %Y"))
     road_filter = False
     stairs = None
@@ -2120,13 +2358,30 @@ def _process_prompt(req: PromptRequest):
         log_event("ROUTER", f"{req.mode}{f' ({prompt_key})' if assistive else ''} | "
                             f"{f'OCR ({why}) ' if ocr else ''}{pil_image.width}x{pil_image.height} from {source}")
 
-    grounding = GROUNDING_RULES if len(images) == 1 else GROUNDING_RULES_TWO
+    # Screen, Live and conversation: a fresh look at a new picture, the model's own knowledge allowed, and the
+    # question ends with how to answer it (see ANSWER_STYLE). Walking, crossing, medicine, reading and money keep
+    # their fixed prompts.
+    styled = not req.guide and not ocr and prompt_key in STYLED_PROMPTS and len(images) == 1
+    kind = answer_kind(task) if styled else None
+    start = answer_start(task, kind) if styled else ""
+    if req.guide:
+        prompt_text = f"{system_prompt}\n"
+    elif styled:
+        seen_now = SEEN_NOW_RULES["screen" if source in ("screen", "phone_screen") else "live"]
+        context = recent_context(req.origin) if wants_context(task) else ""
+        prompt_text = (f"{system_prompt}\n\n{seen_now} {KNOWLEDGE_RULE}\n{context}"
+                       f"The user asks: {task}\n{ANSWER_STYLE[kind]} Answer only this question.")
+    else:
+        grounding = GROUNDING_RULES if len(images) == 1 else GROUNDING_RULES_TWO
+        prompt_text = (f"{system_prompt}\n\n{grounding}\n" +
+                       (recent_context(req.origin) if prompt_key in CONTEXT_PROMPTS else "") +
+                       f"Current user request: {task}\nRespond only to this request.")
+    min_tokens = ANSWER_MIN_TOKENS.get(kind, 0) if styled else 0
+    if asked_guiding:
+        min_tokens = min(min_tokens, 12)  # a short answer while walking
     messages = [{"role": "user", "content": [
         *({"type": "image", "image": im} for im in images),
-        {"type": "text", "text": (f"{system_prompt}\n\n{grounding}\n" if not req.guide else f"{system_prompt}\n") +
-                                 ("" if req.guide else
-                                  (recent_context(req.origin) if prompt_key in CONTEXT_PROMPTS else "") +
-                                  f"Current user request: {task}\nRespond only to this request.")},
+        {"type": "text", "text": prompt_text},
     ]}]
     if not req.guide:  # automatic guidance updates are not questions, so they are not timed
         latency.start(req, ocr=int(ocr), image_px=max(pil_image.size), queue_ms=queue_ms)
@@ -2139,21 +2394,23 @@ def _process_prompt(req: PromptRequest):
     with vlm_lock:
         if not req.guide and torch.cuda.is_available():
             torch.cuda.empty_cache()  # room for this question's picture (on Windows a full card gets very slow)
-        text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True) + start
         image_inputs, video_inputs = process_vision_info(messages)
         inputs = processor(text=[text], images=image_inputs, videos=video_inputs,
                            padding=True, return_tensors="pt").to(vlm.device)
         streamer = TextIteratorStreamer(processor.tokenizer, skip_prompt=True, skip_special_tokens=True,
                                         clean_up_tokenization_spaces=False)
         guide_done = threading.Event()
+        loop_done = threading.Event()  # the answer started looping on a list or a sentence
         gen_kwargs = dict(**inputs, streamer=streamer, do_sample=False,
-                          repetition_penalty=1.25 if req.guide else 1.1,
+                          repetition_penalty=1.25 if req.guide else 1.15 if styled else 1.1,
                           **({"no_repeat_ngram_size": 3} if req.guide else {}),
+                          **({"min_new_tokens": min_tokens} if min_tokens else {}),
                           max_new_tokens=(GUIDE_MAX_NEW_TOKENS if req.guide else
                                           OCR_MAX_NEW_TOKENS if ocr else
                                           GUIDING_ANSWER_MAX_NEW_TOKENS if asked_guiding else MAX_NEW_TOKENS),
                           stopping_criteria=StoppingCriteriaList([CancelCriteria(), DoneCriteria(guide_done),
-                                                                  GiveWayCriteria(req)]))
+                                                                  DoneCriteria(loop_done), GiveWayCriteria(req)]))
         t_model = time.time()
         gen_error = []
 
@@ -2181,13 +2438,21 @@ def _process_prompt(req: PromptRequest):
         if limit > 0:
             watchdog.start()
 
-        full, pending, seq, n_chunks = "", "", 0, 0
+        full, pending, seq, n_chunks = start, start, 0, 0
+        said_keys = set()  # sentences already spoken in this answer (a looping answer repeats them)
+        if start and not req.guide:
+            send_reply(req, {"event": "argus_reply_delta", "id": req.id, "text": start})
         for chunk in streamer:
             if n_chunks == 0:
                 first_word.set()
                 latency.mark(req.id, "first_token_ms")
+                if start and chunk and not chunk[0].isspace() and chunk[0] not in ".,!?;:'":
+                    chunk = " " + chunk
             n_chunks += 1
             full += chunk
+            if not req.guide and not loop_done.is_set() and answer_looping(full):
+                loop_done.set()
+                print(f"[VLM] The answer started repeating itself; stopped: {full[-120:]!r}")
             if dialogue_cut(full) is not None:  # the model started writing a fake dialogue: stop there
                 cancel_generation.set()
                 pending += chunk
@@ -2207,7 +2472,13 @@ def _process_prompt(req: PromptRequest):
                 if sentence and road_filter and argus_scene.ROAD_TALK.search(sentence):
                     print(f"[SCENE] Indoors, not said: {sentence}")
                     continue
+                key = normalize_command_text(sentence) if sentence else ""
+                if key in said_keys:
+                    continue  # said already in this answer
+                if loop_done.is_set() and not req.guide:
+                    sentence = tidy_answer(sentence)  # a list cut to its first different items
                 if sentence and not cancel_generation.is_set():
+                    said_keys.add(key)
                     if seq == 0:
                         latency.mark(req.id, "first_sentence_ms")
                     speak(sentence, req, rate=rate, seq=seq)
@@ -2239,6 +2510,10 @@ def _process_prompt(req: PromptRequest):
         return
     answer = clean_reply(full)
     tail = clean_reply(pending)
+    if styled or loop_done.is_set():
+        answer = tidy_answer(answer)
+        tail = " ".join(t for t in argus_language.split_sentences(tidy_answer(tail)) if
+                        normalize_command_text(t) not in said_keys) if tail else ""
     if road_filter:
         answer, dropped = argus_scene.drop_road_talk(answer, argus_language.split_sentences)
         tail, _ = argus_scene.drop_road_talk(tail, argus_language.split_sentences)
@@ -4237,7 +4512,8 @@ def audio_worker():
 
             if assistant_state == "idle":
                 is_wake, remainder = detect_wake_call(heard)
-                if not is_wake and is_guide_start(heard) and len(normalize_command_text(heard).split()) >= 2:
+                if (not is_wake and is_guide_start(heard) and len(normalize_command_text(heard).split()) >= 2
+                        and not HELP_ONLY.match(command_text(heard))):
                     # "Guide me" starts guidance without "Hey Argus" first (a walk test said it to a sleeping
                     # ARGUS and nothing happened). Only the whole phrase counts, so talk nearby doesn't.
                     assistant_state = "active"
@@ -4256,6 +4532,17 @@ def audio_worker():
                                               dashboards_only=True)
                     continue
                 heard = remainder
+            else:
+                # Awake already: "Hey Argus" in front of a question is not part of it, and "Hey Argus" alone gets
+                # a short "yes" (a test's "Hey Argus." went to the model, which answered "There are people sitting on").
+                again, rest = detect_wake_call(heard)
+                if again:
+                    if not rest:
+                        ws_manager.broadcast_sync({"event": "speech_recognized", "text": "Hey Argus"},
+                                                  dashboards_only=True)
+                        acknowledge_wake("pc")
+                        continue
+                    heard = rest
 
             if is_hallucination(heard):
                 continue
@@ -4300,6 +4587,35 @@ def audio_worker():
             time.sleep(0.2)
 
 
+def acknowledge_wake(origin="pc"):
+    """'Yes, I'm listening.' (জি, বলুন।) after a bare Hey Argus while awake, or the Wake button."""
+    interrupt_tts()
+    if guide["on"]:
+        hold_guide(CONVO_HOLD_S + 2.0)  # room for the question that follows
+    play_capture_chime()
+    speak(WAKE_REPLY, origin=origin, rate=ASSIST_TTS_RATE)
+
+
+WAKE_REPLY = "Yes, I'm listening."
+
+
+def set_awake(on, how="Wake button"):
+    """The Wake button: wake ARGUS (as if "Hey Argus" was heard) or put it to sleep (as if "goodbye")."""
+    global assistant_state
+    if on:
+        assistant_state = "active"
+        set_status("listening")
+        log_event("SYSTEM", f"Awake ({how}). Listening.")
+        threading.Thread(target=acknowledge_wake, name="wake-reply", daemon=True).start()
+    else:
+        stop_guide()
+        interrupt_tts()
+        clear_pending_prompts()
+        assistant_state = "idle"
+        set_status("idle")
+        log_event("SYSTEM", f"Asleep ({how}). Press Wake or say 'Hey Argus'.")
+
+
 def llm_worker():
     while system_is_running:
         req = prompt_queue.get()
@@ -4324,6 +4640,7 @@ def screen_stream_worker():
         if ws_manager.pc_mode == "screen" and ws_manager.has_dashboard():
             frame = screen_camera.get_latest_frame()
             if frame is not None:
+                _screen_latest.update(frame=frame, at=time.time())
                 preview = cv2.resize(frame, (960, int(960 * frame.shape[0] / frame.shape[1])))
                 ok, buffer = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 60])
                 if ok:
@@ -4337,7 +4654,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-12 companion build"
+ARGUS_BUILD = "2026-12-12 showcase build"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
@@ -4466,6 +4783,8 @@ def hello_payload(client):
         "max_image_px": MAX_IMAGE_PX,
         "ocr_max_px": OCR_MAX_PX,
         "build": ARGUS_BUILD,
+        "model": MODEL_LABEL,
+        "awake": assistant_state != "idle",
         "features": ["camera_source", "phone_screen", "language", "find", "audio_state", "obstacles",
                      "speech_audio", "user_speaking", "where_am_i", "echo_check", "scene", "guide_latency",
                      "people"],
@@ -4754,6 +5073,9 @@ async def handle_message(client, data):
             client.slt.translate_now()
         elif data.get("action") == "clear":
             client.slt.clear()
+
+    elif event == "wake":  # the Wake button: {"event": "wake", "on": true|false}
+        set_awake(bool(data.get("on", True)))
 
     elif event == "stop":
         if data.get("guide", False):  # {"event": "stop", "guide": true} also ends walking guidance

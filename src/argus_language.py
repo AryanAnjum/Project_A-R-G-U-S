@@ -97,14 +97,16 @@ def has_bengali(text):
 # ------------------------------------------------------------------
 _BN_WORD = r"bangla|bengali|bangali|bangala|bengoli|bengal|bangladeshi"
 _LANG = rf"(?P<lang>{_BN_WORD}|english)"
-_WAKE = r"(?:(?:hey|ok|okay|hi)\s+)?(?:argus\s+)?(?:please\s+)?(?:can you\s+|could you\s+)?"
-_TAIL = r"(?:\s+(?:language|now|please|from now on|to me))*"
+_WAKE = (r"(?:(?:hey|ok|okay|hi)\s+)?(?:argus\s+)?(?:(?:now|so|and|okay|ok|from now on|please)\s+)*"
+         r"(?:can you\s+|could you\s+|will you\s+|i want you to\s+|lets\s+)?")
+_TAIL = r"(?:\s+(?:language|mode|now|please|from now on|to me|only))*"
 LANGUAGE_COMMAND = re.compile(
     rf"^{_WAKE}(?:"
     rf"(?:speak|talk|reply|answer|respond|say it|tell me)(?:\s+to me)?\s+(?:in\s+)?{_LANG}{_TAIL}"
     rf"|(?:switch|change|set|turn)\s+(?:the\s+|your\s+)?(?:language|voice|speech)\s+(?:to|into)\s+{_LANG.replace('lang', 'l2')}{_TAIL}"
     rf"|(?:switch|change|go)\s+(?:back\s+)?(?:to|into)\s+{_LANG.replace('lang', 'l3')}(?:\s+(?:language|voice|speech))?{_TAIL}"
-    rf"|{_LANG.replace('lang', 'l4')}\s+(?:language|voice|speech){_TAIL}"
+    rf"|{_LANG.replace('lang', 'l4')}\s+(?:language|voice|speech|mode){_TAIL}"
+    rf"|(?:in\s+)?{_LANG.replace('lang', 'l5')}\s+(?:please|now)(?:\s+(?:please|now))*"
     rf")$")
 
 
@@ -304,15 +306,46 @@ _ENGLISH_IN_BANGLA = {
     "ফ্যান": "fan", "লাইট": "light", "অ্যাম": "am", "আই": "i", "লুকিং": "looking", "অ্যাট": "at", "ফর": "for",
     "হাউ": "how", "মাচ": "much", "মানি": "money", "কালার": "colour", "গুডবাই": "goodbye", "বাই": "bye",
     "স্লিপ": "sleep", "অ্যাগেইন": "again", "সে": "say", "সেই": "say", "ওকে": "okay", "সাইড": "side",
+    "টক": "talk", "টকইন": "talk in", "নাউ": "now", "বাংলা": "bangla", "বাংলায়": "bangla", "বেঙ্গলী": "bengali",
+    "ইংলিশে": "english", "ইউজ": "use", "ব্লাইন্ড": "blind", "হেল্প": "help", "মোডে": "mode", "রিপ্লাই": "reply",
+    "আনসার": "answer", "ইনটু": "into", "ব্যাক": "back", "স্টার্ট": "start", "লেটস": "lets", "ওয়াক": "walk",
+    "নেভিগেট": "navigate", "নেভিগেশন": "navigation", "অ্যাসিস্ট": "assist", "এসিস্ট": "assist",
+    "ডেস্কটপ": "desktop", "কম্পিউটার": "computer", "হে": "hey", "হেই": "hey", "হাই": "hi",
 }
+# Close spellings of those words: Google's Bangla recognizer wrote "guide me" as "গাইট মি" (ট for ড), and a
+# test's "guide me" went to the model as a question. Words are compared by their rough sound.
+
+
+def _sound_key(word):
+    k = to_latin(word)
+    for a, b in (("th", "t"), ("dh", "d"), ("kh", "k"), ("gh", "g"), ("bh", "b"), ("ph", "f"), ("sh", "s"),
+                 ("ch", "c"), ("jh", "j"), ("d", "t"), ("z", "j"), ("w", "o"), ("y", "i"), ("ee", "i"), ("oo", "u")):
+        k = k.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", k)
+
+
+_ENGLISH_BY_SOUND = {}
+
+
+def _english_word(w):
+    if w in _ENGLISH_IN_BANGLA:
+        return _ENGLISH_IN_BANGLA[w]
+    if not _ENGLISH_BY_SOUND:
+        for bn, en in _ENGLISH_IN_BANGLA.items():
+            _ENGLISH_BY_SOUND.setdefault(_sound_key(bn), en)
+    key = _sound_key(w)
+    return _ENGLISH_BY_SOUND.get(key) if len(key) >= 2 else None
 
 
 def english_in_bangla(t):
     """'চেঞ্জ টু লাইভ মোড' -> 'change to live mode' when every word is English written in Bangla letters."""
     words = normalize_bn(t).split()
-    if len(words) < 2 or any(w not in _ENGLISH_IN_BANGLA for w in words):
+    if len(words) < 2:
         return None
-    return re.sub(r"\bfront off\b", "front of", " ".join(_ENGLISH_IN_BANGLA[w] for w in words))
+    english = [_english_word(w) for w in words]
+    if any(e is None for e in english):
+        return None
+    return re.sub(r"\bfront off\b", "front of", " ".join(english))
 
 
 def bangla_command(text):
@@ -515,6 +548,29 @@ for _who, _bn in PEOPLE_COUNT_BN.items():
 PHRASES_BN["Way clear now."] = "এখন পথ ফাঁকা।"
 PHRASES_BN["You can walk."] = "হাঁটতে পারেন।"
 PHRASES_BN["No one is in front of you."] = "আপনার সামনে কেউ নেই।"
+# Finger counts (argus_hands.py): "I see seven fingers, five on one hand and two on the other."
+_FINGER_EN = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+_FINGER_BN = ["কোনো", "একটি", "দুটি", "তিনটি", "চারটি", "পাঁচটি", "ছয়টি", "সাতটি", "আটটি", "নয়টি", "দশটি"]
+PHRASES_BN["I see one finger."] = "একটি আঙুল দেখতে পাচ্ছি।"
+for _a in range(0, 6):
+    for _b in range(0, _a + 1):
+        _t = _a + _b
+        if _t < 2:
+            continue
+        if _b == 0:
+            PHRASES_BN[f"I see {_FINGER_EN[_t]} fingers."] = f"{_FINGER_BN[_t]} আঙুল দেখতে পাচ্ছি।"
+        elif _a == _b:
+            PHRASES_BN[f"I see {_FINGER_EN[_t]} fingers, {_FINGER_EN[_a]} on each hand."] = \
+                f"{_FINGER_BN[_t]} আঙুল দেখতে পাচ্ছি, দুই হাতে {_FINGER_BN[_a]} করে।"
+        else:
+            PHRASES_BN[f"I see {_FINGER_EN[_t]} fingers, {_FINGER_EN[_a]} on one hand and {_FINGER_EN[_b]} on the other."] = \
+                f"{_FINGER_BN[_t]} আঙুল দেখতে পাচ্ছি, এক হাতে {_FINGER_BN[_a]} আর অন্য হাতে {_FINGER_BN[_b]}।"
+PHRASES_BN["I can see your hand, but no fingers are up."] = "আপনার হাত দেখতে পাচ্ছি, কিন্তু কোনো আঙুল তোলা নেই।"
+PHRASES_BN["I can't see a hand clearly."] = "হাত পরিষ্কার দেখতে পাচ্ছি না।"
+PHRASES_BN["Hold your hand up in front of the camera, palm facing it."] = \
+    "হাতের তালু ক্যামেরার দিকে রেখে ক্যামেরার সামনে হাত তুলে ধরুন।"
+# A bare "Hey Argus" while ARGUS is already awake, or the Wake button
+PHRASES_BN["Yes, I'm listening."] = "জি, বলুন।"
 _PHRASE_KEYS = {" ".join(k.lower().split()): v for k, v in PHRASES_BN.items()}
 
 # Obstacles the walking guidance warns about (the same words as HAZARD_WORDS in allnew.py).
