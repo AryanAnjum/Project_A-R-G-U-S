@@ -9,6 +9,7 @@ Layout written under --data (the same layout the app reads through ARGUS_HOME):
     argus_phased_adapters/part_5_adapter/   your Qwen2-VL LoRA fine-tune (copied)
     runs/<name>/best/                       sign language checkpoints (copied)
     models/piper/*.onnx                     offline voices (downloaded)
+    models/voice/bn_male/                   the Bangla voice (copied)
     models/holistic_landmarker.task         MediaPipe holistic model (downloaded)
     models/bsl1k.pth.tar                    I3D video features for sign language (copied or downloaded)
     hf/<model>/                             Qwen2-VL-2B, Whisper small.en, mBART-50 tokenizer (plain folders)
@@ -118,6 +119,12 @@ def main():
         download(piper_url(name) + ".json", base + ".json")
         download(piper_url(name), base)
     download(HOLISTIC_URL, os.path.join(data, "models", "holistic_landmarker.task"))
+    # The Bangla voice (made once with tools/make_bangla_voice.py, too big for GitHub): copied from this folder.
+    bn_voice = os.path.join(REPO_ROOT, "models", "voice", "bn_male")
+    if os.path.isfile(os.path.join(bn_voice, "voice.json")):
+        copy_dir(bn_voice, os.path.join(data, "models", "voice", "bn_male"))
+    else:
+        step("WARNING: no Bangla voice in models/voice/bn_male (copy it from the ARGUS zip); Bangla stays silent.")
 
     # 5. Hugging Face models as plain folders inside the data folder.
     os.environ.pop("HF_HUB_OFFLINE", None)

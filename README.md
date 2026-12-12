@@ -64,8 +64,10 @@ flowchart LR
   (`argus_phased_adapters/part_5_adapter`, trained in five phases on a 500 GB LLaVA-OneVision
   subset with `train500.py`). The adapter is merged into the backbone at start-up.
 - **Speech-to-text:** faster-whisper `small.en` on the GPU.
-- **Voice:** [Piper](https://github.com/rhasspy/piper) (`en_US-ryan-medium`, `de_DE-thorsten-medium`),
-  running locally. edge-tts (online) is the fallback.
+- **Voice:** Bangla: one adult male voice, Coqui TTS's `bn/custom/vits-male` (Mobassir Hossen, Apache 2.0)
+  converted to ONNX (`models/voice/bn_male`, run by onnxruntime on the processor, no internet). English and
+  German: [Piper](https://github.com/rhasspy/piper) (`en_US-ryan-medium`, `de_DE-thorsten-medium`),
+  running locally; edge-tts (online) is the fallback.
 - **Sign language:** ARGUS-SLT, see [`sign_language/README.md`](sign_language/README.md).
   On RWTH-PHOENIX-2014T it reaches test BLEU-4 20.54 ± 0.39 (3 seeds), above SignFormer-GCN's 19.75.
 
@@ -172,12 +174,11 @@ English. Just before a sentence is spoken to a Bangla listener it is turned into
    less than 1.8 GB free (an 8 GB card with every other model loaded) it runs on the processor
    instead, which is a little slower per sentence and leaves the card to the other models.
 
-**The one-time download** (only for the offline backup). ARGUS fetches the model itself into `models/nllb-200-distilled-600M/`
-(and the offline Bangla voice into `models/mms-tts-ben/`), so the PC needs internet the first time
-Bengali is chosen. If the connection drops, press **বাংলা** again and it continues where it stopped.
+**The one-time download** (only for the offline backup). ARGUS fetches the model itself into `models/nllb-200-distilled-600M/`,
+so the PC needs internet the first time Bengali is chosen. If the connection drops, press **বাংলা** again and it continues where it stopped.
 If the app says *"Bengali couldn't download"*, this PC cannot reach `huggingface.co`: check its
-internet (a phone hotspot is fine), then press **বাংলা** again. For a PC without internet, copy those
-two folders from a PC that has them. This download does not use the Hugging Face cache, so it also
+internet (a phone hotspot is fine), then press **বাংলা** again. For a PC without internet, copy that
+folder from a PC that has it. This download does not use the Hugging Face cache, so it also
 works in the installed desktop app, which keeps the Hugging Face libraries offline. NLLB-200 is
 published only as `pytorch_model.bin`, which the Hugging Face library refuses to open with PyTorch
 older than 2.6, so after the download ARGUS rewrites it once as `model.safetensors` (same numbers,
@@ -185,12 +186,17 @@ about a minute). Nothing has to be upgraded.
 
 The chat shows the Bangla sentence with the English answer below it in smaller text.
 
-**Bangla voice.** Piper has no Bangla voice, so by default the Bangla is spoken with the online
-Microsoft voice (edge-tts, needs internet). Without internet ARGUS switches by itself to the offline
-MMS voice (`facebook/mms-tts-ben`, about 150 MB, fetched in the background the first time Bengali is
-chosen; it sounds more robotic and is slower). Set `ARGUS_TTS_BN=mms` to always use the offline voice.
-The black window shows which voice spoke and how long it took (`[TTS] Bangla voice: online, 640 ms`).
-If it keeps saying *offline* on a PC with internet, update the online voice: `pip install -U edge-tts`.
+**Bangla voice.** ARGUS has exactly one Bangla voice, a calm adult male voice, for answers, guidance,
+warnings and the phones' status sentences alike. Before, Bangla used the online Microsoft voice and,
+whenever the internet stalled, a second offline voice (MMS), so a walk test heard two different people
+taking turns. Now it is Coqui TTS's Bangla male VITS voice (`tts_models/bn/custom/vits-male` by Mobassir
+Hossen, [comprehensive-bangla-tts](https://github.com/mobassir94/comprehensive-bangla-tts), Apache 2.0),
+converted to ONNX with `tools/make_bangla_voice.py`. It lives in `models/voice/bn_male/` (about 115 MB, in
+the ARGUS zip; too big for GitHub) and runs on the processor with onnxruntime (installed with piper-tts):
+no internet and no graphics memory, about a third of a second for a short sentence. Digits are read as
+Bangla words and Latin capitals letter by letter (*PC* is *পি সি*); other English words are skipped. Every
+sentence gets the same loudness. The black window shows `[TTS] Bangla voice: 280 ms`. If the folder is
+missing, the dashboard says so once and Bangla sentences fall back to English.
 
 **Sign mode** speaks the listener's language: Bangla signs are spoken as they are, German signs are
 translated into Bangla (or English, with English chosen).
@@ -297,6 +303,24 @@ guidance look's picture size and a short answer, and an answer whose first word 
 with *"Sorry, I could not answer in time. Please ask me again."*, so guidance never stops for it.
 Colour and vehicle questions in Bangla (*"কি কালারের গাড়ি?"*, *"ট্রাকটা কোন রঙের?"*, *"কোন গাড়ি?"*) have a fixed
 English form, and right after a warning they are about the warned vehicle even when another one is in view.
+Count questions (*"কয়জন মানুষ আমার সামনে?"*, *"সামনে কয়টা গাড়ি?"*) have one too (*"How many people are in front
+of me?"*), so they need no online translation. A question waiting for the vision model stops a guidance
+look that is still running (the look is only a few seconds old and is made again after the answer), so
+the answer starts within about a second instead of after the look and its side checks.
+
+**The PC microphone at normal loudness** (`src/argus_mic.py`). speech_recognition's own listener raises
+its "is this speech?" level whenever it hears a steady sound below it. While guiding, ARGUS talks every few
+seconds through the loudspeakers, and that level climbed until only a shout started a phrase. ARGUS now
+keeps one microphone stream open all the time and decides for itself: the room level is measured only
+while ARGUS is quiet (a low percentile of the last few seconds, so speech does not raise it); while ARGUS's
+voice plays, a phrase must be louder than ARGUS's own voice as the microphone hears it (learned from the
+playback); the moment ARGUS stops, the room level counts again. Half a second before the start is kept (the
+first syllable is often quiet), and a quiet phrase is made louder before Whisper and Google hear it. While
+guiding, a phrase is at most 10 s. The log shows `[AUDIO] Microphone calibrated: room level 80, speech
+starts above 160.` at start and `[AUDIO] Phrase 1.6 s, loudest 300` for each phrase; speech just under the
+start level for a while is logged once a minute with a hint. Earphones are still best: over the loudspeaker,
+a question spoken while ARGUS is talking must be louder than ARGUS. `ARGUS_MIC_LISTENER=sr` goes back to the
+old listener.
 
 On a street (the detector saw a vehicle or a traffic light lately) each guidance look also asks *"Is there a
 zebra crossing in this photo?"* about the lower middle of the picture; two yeses running give *"Careful!
@@ -348,13 +372,11 @@ taken, and ARGUS keeps talking (the phone shows why). A question word ARGUS didn
 *"দরজা খোলা না বন্ধ?"* after *"সামনে খোলা দরজা।"* go through. Typed questions, questions after *"Hey
 Argus"* and the question right after a bare *"Hey Argus"* are never dropped.
 
-**The voice.** Every guidance sentence is made into sound when ARGUS starts and when guiding starts, and
-the online Bangla voice's sound is kept on disk (`models/voice_cache`), so it plays at once and always in
-the same voice. Calm lines are never said in the offline Bangla voice (a walk test heard a different voice
-for a few seconds, again and again); with no internet they are left out, while warnings still use the
-offline voice when they are not on disk yet. Start ARGUS once with internet so the sentences get kept.
-If Microsoft refuses the online voice (an old edge-tts gets HTTP 403), the dashboard says so once: close
-ARGUS and run `pip install -U edge-tts` with the venv on.
+**The voice.** Every guidance sentence is made into sound in the background when ARGUS starts and when
+guiding starts, and kept in memory, so it plays at once. There is one Bangla voice, so a line is never said
+by someone else. The phone apps say their own status sentences (*"connected"*, *"going to sleep"*, *"torch
+on"*) as recordings in the same voice (made with `tools/make_status_voice.py`), not with the phone's
+Google or Apple voice.
 
 Without the detector (not installed,
 or `ARGUS_OBSTACLES=0`) guidance still works with the depth model and the vision model, just slower to
@@ -438,7 +460,7 @@ language menu of Sign mode.
 The German model was trained on PHOENIX-2014T (TV weather forecasts), so it translates
 weather-style German signing best. The Bangla model was trained on Ban-Sign-Sent-9K and scores
 52.1 BLEU-4 on signers it never saw in training (see `runs/bansign_results.md`). Bangla speech
-uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
+uses ARGUS's Bangla voice (`models/voice/bn_male`).
 
 ### Settings (environment variables)
 
@@ -465,6 +487,9 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_DARK_LEVEL` | `25` | Average picture brightness (0-255) below which ARGUS says it is too dark to see instead of guessing; `0` = off |
 | `ARGUS_FIND_INTERVAL` / `ARGUS_FIND_TIMEOUT` | `2.0` / `60` | Seconds between "where is the..." updates, and how long ARGUS keeps looking |
 | `ARGUS_BARGE_IN` | `all` | While ARGUS talks: `all` = a new question interrupts it, `stop` = only "stop" / "goodbye" do |
+| `ARGUS_MIC_SENSITIVITY` | `2.0` | PC mic: speech starts at the room level times this. Lower (e.g. `1.6`) hears a quieter voice, higher ignores more noise |
+| `ARGUS_MIC_THRESHOLD` | `0` | PC mic: a fixed start level instead of the measured one (the numbers in the `[AUDIO]` log lines); `0` = measured |
+| `ARGUS_MIC_LISTENER` | `argus` | `argus` = the always-open microphone above; `sr` = speech_recognition's own listener (old behaviour) |
 | `ARGUS_ECHO_GUARD` | `0` | Seconds to wait after ARGUS stops before listening. Keep 0 with earphones; try 0.5-0.8 with loudspeakers |
 | `ARGUS_TTS` | `piper` | `piper` (offline) or `edge` (online Microsoft voices) |
 | `ARGUS_WHISPER_MODEL` | `small.en` | faster-whisper model |
@@ -483,8 +508,8 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 | `ARGUS_TRANSLATE_MODEL` | `facebook/nllb-200-distilled-600M` | Offline translation model for Bengali: a Hugging Face id (downloaded into `models/`) or a folder that already holds the model. `facebook/nllb-200-distilled-1.3B` translates better and needs about twice the VRAM |
 | `ARGUS_TRANSLATE_DEVICE` | `auto` | `auto` (GPU when it has 1.8 GB free, else the processor), `cuda` or `cpu` (slower, frees VRAM) |
 | `ARGUS_TRANSLATE_BEAMS` | `2` | Translation beam size; `1` is fastest |
-| `ARGUS_TTS_BN` | `auto` | Bangla voice: `auto` (online Edge voice, offline MMS voice without internet), `edge` or `mms` |
-| `ARGUS_EDGE_VOICE_BN` | `bn-BD-PradeepNeural` | Online Bangla voice (`bn-BD-NabanitaNeural` is the female one) |
+| `ARGUS_BN_VOICE_DIR` | `models/voice/bn_male` | Folder of the Bangla voice (`model.onnx`, `tokens.txt`, `voice.json`) |
+| `ARGUS_BN_VOICE_THREADS` | `4` | Processor threads for the Bangla voice |
 
 ## Voice commands (PC mic)
 
@@ -508,7 +533,9 @@ uses edge-tts, which needs internet, because Piper has no Bangla voice yet.
 ```
 src/allnew.py        server: models, mic, WebSocket API, modes
 src/argus_slt.py     live sign language sessions (MediaPipe -> ARGUS-SLT)
-src/argus_tts.py     Piper / edge-tts voices, Bangla voice (edge-tts online, MMS offline)
+src/argus_tts.py     voices: the Bangla voice (models/voice/bn_male), Piper / edge-tts for English and German
+tools/make_bangla_voice.py   makes models/voice/bn_male from Coqui's Bangla male voice
+tools/make_status_voice.py   records the phone apps' status sentences in ARGUS's voices
 src/argus_language.py  English / Bengali: fixed Bangla sentences, online and NLLB translation, Bangla commands
 src/argus_obstacles.py fast obstacle warnings and object locations for the blind guide (YOLO)
 src/argus_depth.py     depth warnings for the blind guide (Depth Anything V2 Small)
