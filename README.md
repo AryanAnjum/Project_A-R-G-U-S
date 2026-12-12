@@ -95,10 +95,29 @@ python argus_desktop.py
 ```
 
 This opens A.R.G.U.S. as a desktop app in its own window (or double-click `ARGUS.bat`). A
-loading screen shows each step while the models load, and closing the window stops the
-backend. It is the same backend the phone uses, so the desktop app and the Android app can
-be connected at the same time. Add `--browser` to use the default browser instead, or run
-`python allnew.py` and open `http://localhost:8000` as before. 
+launch screen plays while the models load: the ARGUS eye draws itself, the name rises, and
+five steps (vision model, hearing, screen and sign language, voice, warm-up) light up as each
+one really loads, with a counter. Closing the window stops the backend. It is the same
+backend the phone uses, so the desktop app and the Android app can be connected at the same
+time. Add `--browser` to use the default browser instead, or run `python allnew.py` and open
+`http://localhost:8000` as before.
+
+The app itself is kept simple, in a Swiss poster style (12-column grid, paper or ink, one
+orange signal colour):
+
+- the **mode** in large type on the left (Guide, Live, Sign, Screen) with what you said and
+  what ARGUS answered under it, in Bangla with the English beneath,
+- the **voice blob** in the middle, which moves with your real microphone level while you
+  talk and ripples while ARGUS speaks. Tap it to mute or unmute the microphone,
+- the **camera** on the right (webcam, head-mount or phone). Click it to open it large,
+- four **mode buttons** at the bottom. You can also say "guide me", "live mode", "sign mode"
+  or "screen mode",
+- **Info** at the top right opens the details: graphics memory, GPU temperature, first audio
+  after a question, guidance time, graphics card, phones, camera, timings of the last reply,
+  the conversation and the activity log.
+
+The fonts (Inter, SIL Open Font License, `src/assets/fonts/OFL.txt`) are bundled, so the app
+looks the same offline. 
 ### Connect a phone
 
 The Android and iPhone apps are companions: they send your voice and the camera to this PC and
@@ -553,6 +572,7 @@ src/argus_connect.py Connect phone: PC address, QR code, network discovery
 src/argus_cameras.py head-mount camera (USB webcam on the PC) shared with the phones
 src/slt_test_video.py  run sign videos through the live pipeline, prints captions + confidence
 src/new.html         dashboard (offline: no CDN fonts or icons)
+src/assets/fonts/    Inter fonts for the dashboard and launch screen (OFL)
 sign_language/       ARGUS-SLT training and evaluation code
 train500.py          phased LoRA training on the 500 GB dataset
 a.py                 VLM benchmark

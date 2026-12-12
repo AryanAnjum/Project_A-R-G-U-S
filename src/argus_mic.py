@@ -94,6 +94,7 @@ class Segmenter:
         self._phrase = None
         self._near = deque()            # waiting: levels just under the start level (a quiet voice?)
         self.recent = deque()           # (time, level) of every buffer while ARGUS is quiet, phrases too
+        self.last_level = 0.0           # the newest buffer's loudness (for the dashboard's voice blob)
 
     # -- levels ----------------------------------------------------------------
     def room(self):
@@ -145,6 +146,7 @@ class Segmenter:
         if self.echo is None and sec > 0:
             self.echo = deque(maxlen=max(15, int(ECHO_WINDOW_S / sec)))
         e = rms(buf, self.width)
+        self.last_level = e
         if audible:
             self.last_audible = now
         echoing = audible or now - self.last_audible < TAIL_S
@@ -223,7 +225,7 @@ class MicListener:
     playing now). max_phrase_s() -> seconds for the next phrase."""
 
     def __init__(self, source_factory, phrases, enabled, audible, max_phrase_s, segmenter_kw=None, log=print,
-                 busy=None):
+                 busy=None, on_level=None):
         self.source_factory = source_factory
         self.phrases = phrases
         self.enabled = enabled
@@ -232,6 +234,7 @@ class MicListener:
         self.segmenter_kw = segmenter_kw or {}
         self.log = log
         self.busy = busy or (lambda: False)
+        self.on_level = on_level  # on_level(loudness, in_phrase, start_level): every buffer (the voice blob)
         self.seg = None
         self.running = True
         self.calibrated = threading.Event()
@@ -268,6 +271,11 @@ class MicListener:
             if not self.seg.in_phrase:
                 self.seg.max_s = self.max_phrase_s()
             phrase = self.seg.push(buf, time.time(), self.audible())
+            if self.on_level is not None:
+                try:
+                    self.on_level(self.seg.last_level, self.seg.in_phrase, self.seg.quiet_level())
+                except Exception:
+                    pass
             if phrase is not None:
                 phrase.busy = bool(self.busy())  # ARGUS answering or about to speak when it ended
                 if self.phrases.full():

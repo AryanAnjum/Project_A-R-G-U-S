@@ -4113,8 +4113,23 @@ def audio_worker():
                                    f"{need:.0f}). If that was you, speak a little closer to the microphone, or "
                                    "set ARGUS_MIC_SENSITIVITY=1.6 (more sensitive).")
 
+        level_note = {"at": 0.0, "speech": False}
+
+        def mic_level(level, in_phrase, start_level):
+            # The dashboard's voice blob moves with the user's voice: about 12 updates a second while a
+            # phrase is being heard, and one last "quiet" when it ends.
+            now = time.time()
+            if not in_phrase and not level_note["speech"]:
+                return
+            if in_phrase and now - level_note["at"] < 0.08:
+                return
+            level_note["at"], level_note["speech"] = now, in_phrase
+            value = 0.0 if not in_phrase else min(1.0, level / max(start_level * 4.0, 1.0))
+            ws_manager.broadcast_sync({"event": "mic_level", "level": round(value, 3), "speech": in_phrase},
+                                      dashboards_only=True)
+
         argus_mic.MicListener(
-            sr.Microphone, phrases, enabled=lambda: mic_enabled, audible=argus_audible,
+            sr.Microphone, phrases, enabled=lambda: mic_enabled, audible=argus_audible, on_level=mic_level,
             max_phrase_s=lambda: (GUIDE_MAX_PHRASE_S if guide["on"] else
                                   6.0 if assistant_state == "idle" else MAX_PHRASE_S),
             segmenter_kw=dict(sensitivity=MIC_SENSITIVITY, fixed=MIC_THRESHOLD, pause_s=PAUSE_THRESHOLD,
@@ -4340,6 +4355,24 @@ async def serve_dashboard():
             return HTMLResponse(content=f.read())
     except FileNotFoundError:
         return HTMLResponse(content="<h1>new.html not found. Keep it next to allnew.py.</h1>", status_code=500)
+
+
+# The dashboard's own files (its fonts): served from src/assets, so the app looks the same with no internet.
+ASSETS_DIR = os.path.join(BASE_DIR, "assets")
+_ASSET_TYPES = {".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+                ".txt": "text/plain; charset=utf-8"}
+
+
+@app.get("/assets/{name:path}")
+async def serve_asset(name: str):
+    root = os.path.realpath(ASSETS_DIR)
+    path = os.path.realpath(os.path.join(root, name))
+    kind = _ASSET_TYPES.get(os.path.splitext(path)[1].lower())
+    if not kind or not path.startswith(root + os.sep) or not os.path.isfile(path):
+        return Response(status_code=404)
+    with open(path, "rb") as f:
+        data = f.read()
+    return Response(content=data, media_type=kind, headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/connect/info")
