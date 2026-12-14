@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ARGUS</title>
 <style>
-/* ARGUS dashboard, 2026-12-13 showcase build 2.
+/* ARGUS dashboard, 2026-12-14 showcase build 3.
    Look: a Swiss poster (strict 12-column grid, one family, paper and ink) where only one thing moves freely:
    ARGUS's voice, the orange blob in the middle. It bounces with your voice (the PC microphone's level comes
    from the server) and ripples while ARGUS talks. Everything else (numbers, timings, the full conversation,
@@ -43,7 +43,8 @@ header{display:flex;align-items:center;gap:14px;height:64px;border-bottom:1px so
 .tab.linked{background:var(--ink);color:var(--bg)}
 .tab:hover,.seg button:hover{outline:2px solid var(--ink);outline-offset:-4px}
 .langnote{font-size:12px;color:var(--g1);max-width:220px;min-width:0;flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.langnote.warn{color:var(--warn)}
+.langnote.warn{color:var(--warn);font-weight:600;max-width:400px;cursor:pointer}
+.warnText{color:var(--warn)}
 
 /* main grid */
 main{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:24px;padding-block:22px;min-height:0}
@@ -325,10 +326,11 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
         <dt>Phones</dt><dd id="phonesRow">none connected</dd>
         <dt>Camera</dt><dd id="cameraRow">--</dd>
         <dt>Language</dt><dd id="langRow">Bangla</dd>
+        <dt>Bangla voice</dt><dd id="voiceRow">--</dd>
         <dt>Microphone</dt><dd id="micRow">--</dd>
         <dt>Model</dt><dd id="modelRow">--</dd>
         <dt>Server</dt><dd id="buildRow">--</dd>
-        <dt>Dashboard</dt><dd>2026-12-13 showcase build 2</dd>
+        <dt>Dashboard</dt><dd>2026-12-14 showcase build 3</dd>
       </dl>
       <div class="dsec">Last reply <span id="latMeta" style="text-transform:none;letter-spacing:0;font-weight:500"></span></div>
       <div class="stages">
@@ -387,7 +389,7 @@ dialog::backdrop{background:rgba(10,10,10,.55)}
 "use strict";
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const DASHBOARD_BUILD = "2026-12-13 showcase build 2";
+const DASHBOARD_BUILD = "2026-12-14 showcase build 3";
 
 // Background frames go to this PC's own server at full size, so a spoken "read this" has a sharp frame.
 const LIVE_FRAME = { everyMs: 1000, maxPx: 1920, quality: 0.85 };
@@ -618,18 +620,29 @@ function languageState(d) {
   document.querySelectorAll("#langSwitch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === state.language)));
   $("langRow").textContent = state.language === "bn" ? "Bangla (speaks and listens)" : "English (speaks and listens)";
   state.translator = d.translator || {};
+  if (d.voice) state.voice = d.voice;
+  renderVoiceRow();
   renderLangNote();
+}
+function voiceGone() { return ["missing", "broken"].includes((state.voice || {}).state); }
+function renderVoiceRow() {
+  const v = state.voice || {}, row = $("voiceRow");
+  row.textContent = v.state === "ready" ? "ready (speaks Bangla)" : voiceGone() ? "NOT WORKING: " + (v.message || "") : "not started yet";
+  row.classList.toggle("warnText", voiceGone());
 }
 function renderLangNote() {
   const tr = state.translator || {}, note = $("langNote");
   let text = "";
-  if (state.language === "bn" && tr.state === "loading") {
+  if (state.language === "bn" && voiceGone()) {
+    // (2026-12-14: one PC showed every Bangla line and said none: its Bangla voice files were not there)
+    text = "No Bangla voice on this PC: speaking English. See Info.";
+  } else if (state.language === "bn" && tr.state === "loading") {
     text = typeof tr.progress === "number" ? `Getting Bangla ready… ${tr.progress}%` : "Getting Bangla ready…";
   } else if (state.language === "bn" && tr.state === "error") {
     text = /internet|download|connect/i.test(tr.error || "") ? "Bangla needs internet once. Check it, then press বাংলা." : "Bangla couldn't load. Press বাংলা to try again.";
   }
-  note.textContent = text; note.title = tr.error || text; note.hidden = !text;
-  note.classList.toggle("warn", tr.state === "error");
+  note.textContent = text; note.title = (voiceGone() && state.language === "bn" ? state.voice.message : tr.error) || text; note.hidden = !text;
+  note.classList.toggle("warn", tr.state === "error" || (state.language === "bn" && voiceGone()));
 }
 function chooseLanguage(lang) {
   state.languageChosen = true;
@@ -1158,6 +1171,7 @@ $("phoneDialog").addEventListener("click", (e) => { if (e.target === $("phoneDia
 const drawer = $("drawer");
 function openInfo(open) { drawer.classList.toggle("open", open); $("infoBtn").setAttribute("aria-expanded", String(open)); }
 $("infoBtn").addEventListener("click", () => openInfo(!drawer.classList.contains("open")));
+$("langNote").addEventListener("click", () => { if (voiceGone()) openInfo(true); });
 $("closeInfo").addEventListener("click", () => openInfo(false));
 document.querySelectorAll(".dtabs button").forEach((b) => b.addEventListener("click", () => {
   document.querySelectorAll(".dtabs button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));

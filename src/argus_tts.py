@@ -133,8 +133,9 @@ def _edge_mp3(text, lang, rate):
 
 # ---- the Bangla voice ----------------------------------------------------------------------------------
 
-MISSING_MSG = ("The Bangla voice is missing. Copy the folder models\\voice\\bn_male from the ARGUS zip into "
-               "the ARGUS folder, then start ARGUS again.")
+MISSING_MSG = ("The Bangla voice is missing on this PC, so ARGUS speaks English. Copy the folder "
+               "models\\voice\\bn_male from the ARGUS zip (or from the PC where Bangla speaks) into the ARGUS "
+               "folder, then start ARGUS again.")
 
 # Latin capitals in a Bangla sentence (PC, TV, AC) are read letter by letter; other Latin words are skipped
 # (the voice only knows Bangla letters).
@@ -266,25 +267,92 @@ def _tidy(y, rate):
     return y
 
 
+class BanglaVoiceUnavailable(RuntimeError):
+    """The Bangla voice cannot start on this PC (files missing, onnxruntime missing or broken). Unlike a
+    sentence that failed once, every Bangla sentence would fail the same way, so ARGUS speaks English instead."""
+
+
 _bn = {}
 _bn_lock = threading.Lock()
+BN_RETRY_S = 20.0  # a missing voice is looked for again this often (it may have been copied in meanwhile)
+_BN_FILES = ("voice.json", "tokens.txt", "model.onnx")
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+# What the app shows about the Bangla voice: unknown (not tried yet), ready, missing, broken.
+_bn_status = {"state": "unknown", "message": ""}
+# allnew sets this to update the apps when the voice's state changes.
+on_voice_change = None
+
+
+def _set_bn_status(state, message=""):
+    changed = (_bn_status["state"], _bn_status["message"]) != (state, message)
+    _bn_status.update(state=state, message=message)
+    if changed and on_voice_change is not None:
+        try:
+            on_voice_change(dict(_bn_status))
+        except Exception as exc:
+            print(f"[TTS] Voice state update failed ({type(exc).__name__}: {exc}).")
+
+
+def bangla_voice_status():
+    """{"state": unknown | ready | missing | broken, "message": what to do}. Never waits."""
+    return dict(_bn_status)
+
+
+def bangla_voice_broken():
+    """True when the Bangla voice was tried and cannot start on this PC (so English is spoken instead)."""
+    return _bn_status["state"] in ("missing", "broken")
+
+
+def _bn_problem():
+    """Why the Bangla voice cannot start, or None if its files are all there."""
+    missing = [n for n in _BN_FILES if not os.path.isfile(os.path.join(BN_VOICE_DIR, n))]
+    if missing:
+        return "missing", f"{MISSING_MSG} (Looked in {BN_VOICE_DIR}; not found: {', '.join(missing)}.)"
+    size = os.path.getsize(os.path.join(BN_VOICE_DIR, "model.onnx"))
+    if size < 50 * 1024 * 1024:  # the real file is 114 MB: a copy that stopped part way
+        return "broken", (f"The Bangla voice file model.onnx is only {size // (1024 * 1024)} MB (it should be "
+                          f"about 109 MB), so it was not copied completely. Copy models\\voice\\bn_male again.")
+    return None
 
 
 def _bangla_voice():
     with _bn_lock:
-        if "voice" not in _bn:
-            if not os.path.isfile(os.path.join(BN_VOICE_DIR, "voice.json")):
-                _tell_once("bn-missing", MISSING_MSG)
-                raise FileNotFoundError(f"Bangla voice not found in {BN_VOICE_DIR}")
-            start = time.time()
-            try:
-                _bn["voice"] = _BanglaVoice(BN_VOICE_DIR)
-            except ImportError:
-                _tell_once("bn-ort", "The Bangla voice needs onnxruntime. Close ARGUS, turn the venv on and run: "
-                                     "pip install onnxruntime")
-                raise
-            print(f"[TTS] Bangla voice ready ({_bn['voice'].cfg.get('name', 'bn_male')}, "
-                  f"{time.time() - start:.1f} s to load).")
+        if "voice" in _bn:
+            return _bn["voice"]
+        failed = _bn.get("failed")
+        if failed and time.time() - failed[0] < BN_RETRY_S:
+            raise BanglaVoiceUnavailable(failed[1])
+        problem = _bn_problem()
+        if problem:
+            state, message = problem
+            _bn["failed"] = (time.time(), message)
+            _tell_once(f"bn-{state}", message)
+            _set_bn_status(state, message)
+            raise BanglaVoiceUnavailable(message)
+        start = time.time()
+        try:
+            _bn["voice"] = _BanglaVoice(BN_VOICE_DIR)
+        except Exception as exc:
+            if isinstance(exc, ImportError) and "dll" in str(exc).lower():
+                key, message = "bn-dll", (
+                    "onnxruntime is installed but Windows could not start it, so the Bangla voice cannot speak. "
+                    f"Install the Microsoft Visual C++ Redistributable (x64) from {VC_REDIST_URL} and restart "
+                    f"the PC. ({exc})")
+            elif isinstance(exc, ImportError):
+                key, message = "bn-ort", ("The Bangla voice needs onnxruntime. Close ARGUS, turn the venv on and "
+                                          "run: pip install onnxruntime")
+            else:
+                key, message = "bn-load", (f"The Bangla voice could not load ({type(exc).__name__}: {exc}). Copy "
+                                           "models\\voice\\bn_male again from the ARGUS zip.")
+            _bn["failed"] = (time.time(), message)
+            _tell_once(key, message)
+            _set_bn_status("broken", message)
+            raise BanglaVoiceUnavailable(message) from exc
+        _bn.pop("failed", None)
+        print(f"[TTS] Bangla voice ready ({_bn['voice'].cfg.get('name', 'bn_male')}, "
+              f"{time.time() - start:.1f} s to load).")
+        _set_bn_status("ready")
         return _bn["voice"]
 
 
@@ -367,7 +435,7 @@ def warm(texts, lang="en", rate="+8%"):
                 try:
                     synthesize(text, lang, rate)
                     made += 1
-                except FileNotFoundError:
+                except (FileNotFoundError, BanglaVoiceUnavailable):
                     return  # (said once on the dashboard)
                 except Exception as exc:
                     print(f"[TTS] Could not prepare \"{text}\" ({type(exc).__name__}: {exc}).")

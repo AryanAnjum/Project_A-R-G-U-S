@@ -228,8 +228,22 @@ converted to ONNX with `tools/make_bangla_voice.py`. It lives in `models/voice/b
 the ARGUS zip; too big for GitHub) and runs on the processor with onnxruntime (installed with piper-tts):
 no internet and no graphics memory, about a third of a second for a short sentence. Digits are read as
 Bangla words and Latin capitals letter by letter (*PC* is *পি সি*); other English words are skipped. Every
-sentence gets the same loudness. The black window shows `[TTS] Bangla voice: 280 ms`. If the folder is
-missing, the dashboard says so once and Bangla sentences fall back to English.
+sentence gets the same loudness. The black window shows `[TTS] Bangla voice: 280 ms`.
+
+If the folder is missing, cut short, or onnxruntime cannot start (on Windows that is usually a missing
+Microsoft Visual C++ Redistributable), the PC still shows Bangla but **speaks English**: answers, walking
+guidance and warnings alike, never silence. It says so out loud once ("The Bangla voice is not working on
+this PC, so I will speak English"), the header shows a red "No Bangla voice on this PC" note, and Info > Bangla
+voice says what to copy or install. Copy the folder in and ARGUS speaks Bangla again within 20 seconds.
+(Before, such a PC showed every Bangla warning of a walk and said none of them.)
+
+**Check a PC.** Double-click `CHECK_ARGUS.bat` in the ARGUS folder (or run `python tools/check_argus.py` with
+the venv on). It changes nothing and lists, with the fix for each: the program files (compared with the
+build's file list), the Bangla voice (it plays a test sentence), the English voice, the fine-tune and the other
+models, the Python packages, the GPU, the speakers and microphone, the internet that Bangla listening needs,
+and the `ARGUS_` settings. The list is saved as `ARGUS_check_<PC name>.txt` and `.json`; copy the `.json` of a
+PC where everything works into another PC's ARGUS folder and run the check there: it also lists every item
+that works on the first PC and not on this one.
 
 **Sign mode** speaks the listener's language: Bangla signs are spoken as they are, German signs are
 translated into Bangla (or English, with English chosen).
@@ -586,6 +600,7 @@ src/allnew.py        server: models, mic, WebSocket API, modes
 src/argus_slt.py     live sign language sessions (MediaPipe -> ARGUS-SLT)
 src/argus_tts.py     voices: the Bangla voice (models/voice/bn_male), Piper / edge-tts for English and German
 tools/make_bangla_voice.py   makes models/voice/bn_male from Coqui's Bangla male voice
+tools/check_argus.py   checks a PC for everything ARGUS needs (CHECK_ARGUS.bat); argus_manifest.json = file list
 tools/make_status_voice.py   records the phone apps' status sentences in ARGUS's voices
 src/argus_language.py  English / Bengali: fixed Bangla sentences, online and NLLB translation, Bangla commands
 src/argus_obstacles.py fast obstacle warnings and object locations for the blind guide (YOLO)

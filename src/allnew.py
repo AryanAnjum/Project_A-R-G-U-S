@@ -387,7 +387,7 @@ def language_state(client):
     return {"event": "language_state", "language": lang, "scope": argus_language.SCOPE,
             "languages": [{"code": code, "label": label, "native": argus_language.NATIVE_NAMES[code]}
                           for code, label in argus_language.LANGUAGES.items()],
-            "translator": argus_language.translator.status()}
+            "translator": argus_language.translator.status(), "voice": argus_tts.bangla_voice_status()}
 
 
 def broadcast_language_state():
@@ -414,6 +414,33 @@ def on_translator_change(status):
 
 argus_language.translator.on_change = on_translator_change
 
+# Said in English, in place of Bangla, when Bangla is chosen but this PC's Bangla voice cannot start. Before,
+# such a PC showed every Bangla line and said nothing (2026-12-14: two PCs, one silent through a whole walk).
+BANGLA_VOICE_GONE_SAY = ("The Bangla voice is not working on this PC, so I will speak English. "
+                         "The fix is in the red note at the top of the screen.")
+
+
+def on_voice_change(status):
+    """The Bangla voice became ready, or turned out to be missing or broken: update the apps, and tell
+    everyone listening in Bangla, in English, so the problem is heard and not only seen."""
+    broadcast_language_state()
+    if status["state"] not in ("missing", "broken"):
+        return
+    line = "=" * 78
+    print(f"[VOICE] {line}\n[VOICE] NO BANGLA VOICE ON THIS PC: Bangla text is shown, English is spoken.\n"
+          f"[VOICE] {status['message']}\n[VOICE] Check the whole PC: double-click CHECK_ARGUS.bat\n[VOICE] {line}")
+    # the English guidance lines are made into sound now, so warnings still play at once
+    threading.Thread(target=lambda: (time.sleep(1.0), argus_tts.warm(list(GUIDE_WARM_EN), "en", GUIDE_TTS_RATE)),
+                     daemon=True, name="tts-warm-en").start()
+    if ws_manager.pc_language == "bn":
+        speak(BANGLA_VOICE_GONE_SAY, origin="pc")
+    for c in list(ws_manager.clients.values()):
+        if c.kind == "phone" and getattr(c, "language", None) == "bn":
+            speak(BANGLA_VOICE_GONE_SAY, origin="phone", requester=c.ws)
+
+
+argus_tts.on_voice_change = on_voice_change
+
 
 def set_language(lang, origin="pc", client=None, announce=True, retry=False):
     """Switch the reply language of the PC (origin "pc") or of one phone, and say so in that language.
@@ -438,7 +465,8 @@ def set_language(lang, origin="pc", client=None, announce=True, retry=False):
         who = (client.name or "Phone") if requester is not None else "PC"
         log_event("LANGUAGE", f"{who} now speaks {argus_language.LANGUAGES[lang]}.")
     if announce:
-        speak(argus_language.SWITCHED[lang], lang=lang, origin=origin, requester=requester)
+        speak(argus_language.SWITCHED[lang], lang=lang, origin=origin, requester=requester,
+              english=BANGLA_VOICE_GONE_SAY if lang == "bn" else None)
 
 
 _translation_note = 0.0
@@ -450,6 +478,8 @@ def localize_speech(item):
     global _translation_note
     if item.target != "bn" or item.lang == "bn" or not item.text:
         return item.text, item.lang
+    if argus_tts.bangla_voice_broken() and (item.guide or not item.req_id):
+        return item.text, item.lang  # no Bangla voice here: said in English, and no answer bubble needs the Bangla
     start = time.time()
     bangla = argus_language.to_bangla(item.text, item.lang if item.lang in argus_language.NLLB_CODES else "en")
     if not bangla:
@@ -474,6 +504,14 @@ def synthesize_item(item):
     calm_guide = item.guide and not item.urgent
     try:
         return argus_tts.synthesize(text, lang, item.rate)
+    except argus_tts.BanglaVoiceUnavailable:
+        # This PC has no working Bangla voice at all (files or onnxruntime missing): English, never silence.
+        # (A 2026-12-14 video: one PC showed every Bangla warning of a walk and said none of them.)
+        english, english_lang = (item.english, "en") if item.lang == "bn" else (item.text, item.lang)
+        if not english:
+            raise
+        item.spoken = english
+        return argus_tts.synthesize(english, english_lang, item.rate)
     except Exception as exc:
         if lang == item.lang or calm_guide:
             raise  # (a calm guidance line is left out rather than said in another voice or language)
@@ -854,6 +892,7 @@ class SpeechItem:
     urgent: bool = False   # guidance: a warning
     late_s: float = None   # guidance: not said when its picture is older than this (None: GUIDE_LATE_S for a calm
                            # line, WARN_LATE_S for a warning)
+    english: str = ""      # a Bangla sentence's English, said instead when this PC has no working Bangla voice
 
 
 # Interrupting bumps the epoch; audio from an older epoch is thrown away.
@@ -893,15 +932,17 @@ def _pc_speech_done(count=1):
             set_status("listening" if assistant_state == "active" else "idle")
 
 
-def speak(text, req=None, lang="en", rate=TTS_RATE, seq=0, origin=None, requester=None, urgent=False, late_s=None):
-    """Queue one sentence. PC replies play on this PC; phone replies are sent to the phone."""
+def speak(text, req=None, lang="en", rate=TTS_RATE, seq=0, origin=None, requester=None, urgent=False, late_s=None,
+          english=None):
+    """Queue one sentence. PC replies play on this PC; phone replies are sent to the phone. `english`: for a
+    sentence written in Bangla, what to say instead if this PC's Bangla voice cannot start."""
     origin = origin or (req.origin if req else "pc")
     requester = requester if requester is not None else (req.requester if req else None)
     now = time.time()
     item = SpeechItem(text, lang, rate, req.id if req else None, origin, requester, seq, tts_epoch,
                       t0=req.t0 if req else now, queued=now, target=reply_language(origin, requester),
                       guide=bool(req and req.guide), frame_at=req.frame_at if req else 0.0, urgent=urgent,
-                      late_s=late_s)
+                      late_s=late_s, english=english or "")
     global pending_pc_speech
     if origin == "phone" and requester is not None:
         phone_tts_queue.put(item)
@@ -990,6 +1031,11 @@ def pc_synth_worker():
                 pc_play_queue.put((item, audio, mime))
             else:
                 print(f"[TTS] Not said (interrupted while its voice was made): {item.text[:60]!r}")
+        except argus_tts.BanglaVoiceUnavailable:
+            print(f"[TTS] Not said (no Bangla voice on this PC, and no English for it): {item.text[:60]!r}")
+            if item.req_id:
+                latency.done(item.req_id, "audio")
+            _pc_speech_done()
         except Exception as exc:
             print(f"[TTS ERROR] {type(exc).__name__}: {exc}")
             log_event("VOICE", f"A sentence could not be spoken ({type(exc).__name__}). See the console.")
@@ -1138,6 +1184,10 @@ def phone_tts_worker():
             if item.seq == 0 and item.req_id:
                 latency.mark(item.req_id, "tts_synth_ms", value=int((time.time() - start) * 1000))
                 latency.mark(item.req_id, "first_audio_ms")  # sent to the phone; playback starts on arrival
+                latency.done(item.req_id, "audio")
+        except argus_tts.BanglaVoiceUnavailable:
+            print(f"[TTS] Not sent to the phone (no Bangla voice on this PC, and no English for it): {item.text[:60]!r}")
+            if item.req_id:
                 latency.done(item.req_id, "audio")
         except Exception as exc:
             print(f"[PHONE TTS ERROR] {type(exc).__name__}: {exc}")
@@ -3384,12 +3434,16 @@ def announce_guidance(req, answer, urgent, rate, late_s=None, beep=True):
     with guide_lock:
         if req.guide and not guide["on"]:
             return  # guiding was stopped (or the phone left) while this was being translated
+    # The Bangla is shown either way; it is said in English when this PC's Bangla voice cannot start.
+    voice, voice_lang = (answer, "en") if say_lang == "bn" and argus_tts.bangla_voice_broken() else (say, say_lang)
     # Sentence by sentence: "থামুন!" plays while "সামনে দেয়াল।" is still being made, and each short part is
     # made into sound only once (argus_tts keeps them), so a repeated warning starts at once.
-    for seq, part in enumerate(argus_language.split_sentences(say) or [say]):
-        speak(part, req, lang=say_lang, rate=rate, seq=seq, urgent=urgent, late_s=late_s)
+    for seq, part in enumerate(argus_language.split_sentences(voice) or [voice]):
+        # (the voice turns out missing only when this is said: then the first part says the whole English)
+        speak(part, req, lang=voice_lang, rate=rate, seq=seq, urgent=urgent, late_s=late_s,
+              english=answer if voice_lang == "bn" and seq == 0 else None)
     remember(req.origin, "argus", answer)
-    last_said[req.origin] = (say, say_lang)
+    last_said[req.origin] = (voice, voice_lang)
     log_event("GUIDE", answer if say_lang == "en" else f"{say} | EN: {answer}")
     payload = {"event": "guide_update", "text": say, "warning": urgent}
     if say_lang != "en":
@@ -4762,7 +4816,7 @@ def screen_stream_worker():
 for target in (pc_synth_worker, pc_play_worker, phone_tts_worker, audio_worker, llm_worker,
                screen_stream_worker, hardware_metrics_worker, guide_worker):
     threading.Thread(target=target, daemon=True).start()
-ARGUS_BUILD = "2026-12-13 showcase build 2"
+ARGUS_BUILD = "2026-12-14 showcase build 3"
 print(f"[SYSTEM] ARGUS server {ARGUS_BUILD}")
 print("[VOICE] PC wake word: 'Hey Argus' | Stop: 'Okay stop' | Sleep: 'Goodbye' | OCR: 'Read this' "
       "| Walking guide: 'Guide me' / 'Stop guiding' | Repeat: 'Say that again' "
